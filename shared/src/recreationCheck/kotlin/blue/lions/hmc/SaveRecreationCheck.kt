@@ -40,10 +40,13 @@ class SaveRecreationCheck internal constructor(private val open: () -> Chronicle
     private val gate = CompletableDeferred<Unit>()
     private var canRetry by mutableStateOf(false)
     private var saving: Job? = null
+    private var checkingHistory by mutableStateOf(false)
+    private val historyCheck by lazy { HistoryScreenCheck(repository) }
     private val gatedRepository = object : ChronicleRepository {
         override suspend fun players() = repository.players()
         override suspend fun writePlayer(id: String?, name: String) = repository.writePlayer(id, name)
         override suspend fun currentRule() = repository.currentRule()
+        override suspend fun history(leagueId: String) = repository.history(leagueId)
         override suspend fun reconcile(record: MatchRecord) = repository.reconcile(record)
 
         override suspend fun save(record: MatchRecord): SaveResult {
@@ -66,6 +69,10 @@ class SaveRecreationCheck internal constructor(private val open: () -> Chronicle
     @Composable
     fun Content(scope: CoroutineScope, hostId: String, onRecreate: () -> Unit) {
         LaunchedEffect(hostId) { host = hostId }
+        if (checkingHistory) {
+            historyCheck.Content(scope)
+            return
+        }
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Text("画面再生成テスト")
             Text(message)
@@ -73,6 +80,12 @@ class SaveRecreationCheck internal constructor(private val open: () -> Chronicle
             if (!running && !finished && state.screen == Screen.PLAYERS) {
                 Button(onClick = { begin(scope, false) }) { Text("成功を試す") }
                 Button(onClick = { begin(scope, true) }) { Text("失敗と再試行を試す") }
+                Button(onClick = {
+                    if (!checkingHistory) {
+                        checkingHistory = true
+                        historyCheck.prepare(scope)
+                    }
+                }) { Text("半荘履歴を検証する") }
             }
             val pending = state.saveState == SaveState.WORKING && attempts == 1 && !gate.isCompleted
             if (pending && host == originalHost) {

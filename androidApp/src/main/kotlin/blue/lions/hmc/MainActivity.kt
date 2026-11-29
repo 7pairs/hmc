@@ -6,6 +6,7 @@ package blue.lions.hmc
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.ViewModel
@@ -25,6 +26,7 @@ class MainActivity : ComponentActivity() {
         })[EntryViewModel::class]
         savedStateRegistry.registerSavedStateProvider(CHRONICLE_TASK_STATE, model.state::saveAndroidTaskState)
         setContent {
+            BackHandler(enabled = model.state.isShowingHistory, onBack = model.state::backFromHistory)
             App(model.state, model.viewModelScope)
         }
     }

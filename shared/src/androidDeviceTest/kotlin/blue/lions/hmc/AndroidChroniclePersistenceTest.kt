@@ -16,6 +16,9 @@ class AndroidChroniclePersistenceTest {
     @Test
     fun atomicityAndParallelSaves() = exercise { atomicityAndParallelSaves() }
 
+    @Test
+    fun matchesForHistory() = exercise { matchesForHistory() }
+
     private fun exercise(test: suspend ChroniclePersistenceChecks.() -> Unit) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.cacheDir, "chronicle-test-${kotlin.uuid.Uuid.random()}")

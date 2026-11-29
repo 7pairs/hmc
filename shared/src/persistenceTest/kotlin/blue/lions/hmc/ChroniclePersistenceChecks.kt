@@ -11,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.time.Instant
 
 internal class ChroniclePersistenceChecks(private val open: () -> ChronicleDatabase) {
     suspend fun roundTrip() {
@@ -123,6 +124,49 @@ internal class ChroniclePersistenceChecks(private val open: () -> ChronicleDatab
             assertEquals(16, db.count("match_seats"))
             assertNull(db.chronicle().match("interrupted"))
             assertNull(db.chronicle().match("invalid"))
+        }
+    }
+
+    suspend fun matchesForHistory() {
+        val expected = withDatabase { db, repository ->
+            val roster = registerPlayers(repository)
+            val first = match("first", roster).copy(
+                savedAtMillis = Instant.parse("2026-11-28T14:59:00Z").toEpochMilliseconds(),
+            )
+            val second = match("second", roster.drop(1).reversed()).copy(
+                savedAtMillis = Instant.parse("2026-11-28T15:01:00Z").toEpochMilliseconds(),
+            )
+            assertEquals(SaveResult.SAVED, repository.save(first))
+            assertEquals(SaveResult.SAVED, repository.save(second))
+            db.execute("INSERT INTO rules (id, name, calculation, first, second, third, fourth) VALUES ('new', 'New', '$M_LEAGUE_CALCULATION', 60, 10, -10, -60)")
+            db.execute("UPDATE leagues SET ruleId = 'new' WHERE id = '$INITIAL_LEAGUE_ID'")
+            assertEquals(NameResult.SAVED, repository.writePlayer(roster.first().id, "A changed"))
+            db.execute("INSERT INTO leagues (id, name, ruleId) VALUES ('other', 'Other', 'new')")
+            roster.forEach { db.chronicle().insertMember(LeagueMemberEntity("other", it.id)) }
+            db.chronicle().insertMatch(MatchEntity("other-match", second.savedAtMillis, "other", "new"))
+            db.chronicle().insertSeats(second.seats.map { SeatEntity("other-match", it.seat.name, it.playerId, it.score) })
+            listOf(first, second)
+        }
+
+        withDatabase { _, repository ->
+            assertEquals("new", repository.currentRule().id)
+            val loaded = repository.history(INITIAL_LEAGUE_ID).associateBy { it.id }
+            assertEquals(setOf("first", "second"), loaded.keys)
+            val names = repository.players().associateBy { it.id }
+            for (match in expected) {
+                val saved = loaded.getValue(match.id)
+                assertEquals(match.savedAtMillis, saved.savedAtMillis)
+                assertEquals(
+                    MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30)),
+                    saved.rule,
+                )
+                assertEquals(
+                    match.seats.map { SavedMatchSeat(it.seat, names.getValue(it.playerId), it.score) },
+                    saved.seats.sortedBy { it.seat },
+                )
+            }
+            assertEquals("A changed", loaded.getValue("first").seats.single { it.seat == Seat.EAST }.player.name)
+            assertEquals("other-match", repository.history("other").single().id)
         }
     }
 
