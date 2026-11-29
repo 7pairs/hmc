@@ -21,16 +21,18 @@ class MatchHistoryTest {
                 saved("03", "2026-11-28T14:30:00Z"),
                 saved("next-day", "2026-11-28T15:01:00Z"),
                 saved("02", "2026-11-28T14:20:00Z"),
-                saved("05", "2026-11-28T14:59:00Z"),
-                saved("01", "2026-11-28T14:10:00Z"),
+                saved("01", "2026-11-28T14:59:00Z"),
+                saved("05", "2026-11-28T14:10:00Z"),
                 saved("04", "2026-11-28T14:40:00Z"),
             ), tokyo,
         )
         assertEquals(listOf(LocalDate(2026, 11, 29), LocalDate(2026, 11, 28)), days.map { it.date })
         assertEquals(1, days.first().matches.single().number)
         assertEquals("00:01", days.first().matches.single().time)
-        assertEquals(listOf("05", "04", "03", "02", "01"), days.last().matches.map { it.id })
-        assertEquals(listOf(5, 4, 3, 2, 1), days.last().matches.map { it.number })
+        assertEquals(
+            listOf("01" to 5, "04" to 4, "03" to 3, "02" to 2, "05" to 1),
+            days.last().matches.map { it.id to it.number },
+        )
         assertEquals("23:59", days.last().matches.first().time)
     }
 
