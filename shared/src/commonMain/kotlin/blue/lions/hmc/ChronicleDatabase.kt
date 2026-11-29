@@ -7,6 +7,7 @@ package blue.lions.hmc
 import androidx.room.ConstructedBy
 import androidx.room.Dao
 import androidx.room.Database
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -81,6 +82,16 @@ internal data class MatchEntity(
 )
 internal data class SeatEntity(val matchId: String, val seat: String, val playerId: String, val score: Int)
 
+internal data class MatchHistoryRow(
+    val matchId: String,
+    val savedAtMillis: Long,
+    @Embedded val rule: RuleEntity,
+    val seat: String,
+    val playerId: String,
+    val playerName: String,
+    val score: Int,
+)
+
 @Dao
 internal interface ChronicleDao {
     @Query("SELECT * FROM players ORDER BY rowid")
@@ -100,6 +111,19 @@ internal interface ChronicleDao {
 
     @Query("SELECT rules.* FROM rules JOIN leagues ON leagues.ruleId = rules.id WHERE leagues.id = :leagueId")
     suspend fun currentRule(leagueId: String): RuleEntity
+
+    @Query(
+        """
+        SELECT matches.id AS matchId, matches.savedAtMillis, rules.*,
+               match_seats.seat, match_seats.playerId, players.name AS playerName, match_seats.score
+        FROM matches
+        JOIN rules ON rules.id = matches.ruleId
+        JOIN match_seats ON match_seats.matchId = matches.id
+        JOIN players ON players.id = match_seats.playerId
+        WHERE matches.leagueId = :leagueId
+        """,
+    )
+    suspend fun history(leagueId: String): List<MatchHistoryRow>
 
     @Query("SELECT playerId FROM league_members WHERE leagueId = :leagueId AND playerId IN (:ids)")
     suspend fun members(leagueId: String, ids: List<String>): List<String>

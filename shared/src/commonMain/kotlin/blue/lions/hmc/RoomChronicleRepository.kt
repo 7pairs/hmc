@@ -40,9 +40,20 @@ internal class RoomChronicleRepository(private val database: ChronicleDatabase) 
         }
     }
 
-    override suspend fun currentRule(): MatchRule = dao.currentRule(INITIAL_LEAGUE_ID).let {
-        MatchRule(it.id, it.calculation, PlacementPoints(it.first, it.second, it.third, it.fourth))
-    }
+    override suspend fun currentRule(): MatchRule = dao.currentRule(INITIAL_LEAGUE_ID).toMatchRule()
+
+    override suspend fun history(leagueId: String): List<SavedMatch> =
+        dao.history(leagueId).groupBy { it.matchId }.map { (id, rows) ->
+            val first = rows.first()
+            SavedMatch(
+                id,
+                first.savedAtMillis,
+                first.rule.toMatchRule(),
+                rows.map { row ->
+                    SavedMatchSeat(Seat.valueOf(row.seat), Player(row.playerId, row.playerName), row.score)
+                },
+            )
+        }
 
     override suspend fun save(record: MatchRecord): SaveResult = try {
         database.useWriterConnection { connection ->
@@ -92,4 +103,7 @@ internal class RoomChronicleRepository(private val database: ChronicleDatabase) 
     private fun MatchRecord.matchEntity() = MatchEntity(id, savedAtMillis, leagueId, ruleId)
 
     private fun MatchRecord.seatEntities() = seats.map { SeatEntity(id, it.seat.name, it.playerId, it.score) }
+
+    private fun RuleEntity.toMatchRule() =
+        MatchRule(id, calculation, PlacementPoints(first, second, third, fourth))
 }

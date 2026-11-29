@@ -1,0 +1,71 @@
+// SPDX-FileCopyrightText: 2026 HASEBA Junya (7pairs)
+// SPDX-License-Identifier: Apache-2.0
+// Source: https://github.com/7pairs/hmc
+
+package blue.lions.hmc
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.time.Instant
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
+
+class MatchHistoryTest {
+    private val tokyo = TimeZone.of("Asia/Tokyo")
+    private val standardRule = MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30))
+
+    @Test
+    fun groupsByTheLocalDateAndNumbersFromTheOldestMatch() {
+        val days = buildMatchHistory(
+            listOf(
+                saved("03", "2026-11-28T14:30:00Z"),
+                saved("next-day", "2026-11-28T15:01:00Z"),
+                saved("02", "2026-11-28T14:20:00Z"),
+                saved("05", "2026-11-28T14:59:00Z"),
+                saved("01", "2026-11-28T14:10:00Z"),
+                saved("04", "2026-11-28T14:40:00Z"),
+            ), tokyo,
+        )
+        assertEquals(listOf(LocalDate(2026, 11, 29), LocalDate(2026, 11, 28)), days.map { it.date })
+        assertEquals(1, days.first().matches.single().number)
+        assertEquals("00:01", days.first().matches.single().time)
+        assertEquals(listOf("05", "04", "03", "02", "01"), days.last().matches.map { it.id })
+        assertEquals(listOf(5, 4, 3, 2, 1), days.last().matches.map { it.number })
+        assertEquals("23:59", days.last().matches.first().time)
+    }
+
+    @Test
+    fun identicalTimestampsAreNumberedInIdOrder() {
+        val time = "2026-11-28T14:59:00Z"
+        val matches = listOf(saved("b", time), saved("a", time))
+        val chronology = buildMatchHistory(matches, tokyo)
+        assertEquals(chronology, buildMatchHistory(matches.reversed(), tokyo))
+        assertEquals(listOf("b" to 2, "a" to 1), chronology.single().matches.map { it.id to it.number })
+    }
+
+    @Test
+    fun bothTiedLeadersAndDetailRowsUseTheSavedRuleAndCurrentNames() {
+        val saved = saved(
+            "match", "2026-11-28T14:59:00Z",
+            standardRule.copy(id = "older", points = PlacementPoints(60, 10, -10, -60)),
+        )
+        val result = buildMatchHistory(listOf(saved.copy(seats = saved.seats.reversed())), tokyo)
+            .single().matches.single()
+        assertEquals(listOf("A changed", "C"), result.leaders)
+        assertEquals(listOf("A changed", "B", "C", "D"), result.rows.map { it.name })
+        assertEquals(listOf("35,000", "10,000", "35,000", "20,000"), result.rows.map { it.score })
+        assertEquals(listOf(1, 4, 1, 3), result.rows.map { it.place })
+        assertEquals(listOf("+40.0 pt", "-80.0 pt", "+40.0 pt", "-20.0 pt"), result.rows.map { it.points })
+    }
+
+    private fun saved(id: String, time: String, rule: MatchRule = standardRule) =
+        SavedMatch(
+            id, Instant.parse(time).toEpochMilliseconds(), rule,
+            listOf(
+                SavedMatchSeat(Seat.EAST, Player("a", "A changed"), 35000),
+                SavedMatchSeat(Seat.SOUTH, Player("b", "B"), 10000),
+                SavedMatchSeat(Seat.WEST, Player("c", "C"), 35000),
+                SavedMatchSeat(Seat.NORTH, Player("d", "D"), 20000),
+            ),
+        )
+}

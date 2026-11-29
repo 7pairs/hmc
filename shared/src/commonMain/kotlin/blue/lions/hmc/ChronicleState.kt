@@ -11,8 +11,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.datetime.TimeZone
 
-internal enum class Screen { LOADING, LOAD_FAILED, PLAYERS, SCORES }
+internal enum class Screen { LOADING, LOAD_FAILED, PLAYERS, SCORES, HISTORY }
 internal enum class SaveState { IDLE, WORKING, SAVED, FAILED, UNKNOWN, CHECKING, CONFLICT }
 
 internal data class ChronicleTaskDraft(
@@ -34,6 +35,7 @@ class ChronicleState internal constructor(
     private val newId: () -> String,
     private val now: () -> Long,
     draft: ChronicleTaskDraft? = null,
+    private val historyTimeZone: () -> TimeZone = { TimeZone.currentSystemDefault() },
 ) {
     internal val fields = draft?.fields ?: Seat.entries.map { TextFieldState() }
     internal var screen by mutableStateOf(Screen.LOADING)
@@ -54,6 +56,13 @@ class ChronicleState internal constructor(
         private set
     internal var writingPlayer by mutableStateOf(false)
         private set
+    internal var history by mutableStateOf<HistoryLoad>(HistoryLoad.Loading)
+        private set
+    internal var selectedHistoryMatch by mutableStateOf<HistoryMatch?>(null)
+        private set
+    internal var historyListPosition = HistoryListPosition()
+        private set
+    private var historyRequest = 0
     private var loadingPlayers = false
     private var resumeRegistration = draft?.showRegistration == true
     private var confirming by mutableStateOf(false)
@@ -124,6 +133,54 @@ class ChronicleState internal constructor(
     internal fun showScores() {
         if (screen == Screen.PLAYERS && !writingPlayer && players.size >= Seat.entries.size) {
             screen = Screen.SCORES
+        }
+    }
+
+    val isShowingHistory: Boolean
+        get() = screen == Screen.HISTORY
+
+    internal suspend fun openHistory() {
+        if (screen != Screen.SCORES || !canEdit) return
+        screen = Screen.HISTORY
+        loadHistory()
+    }
+
+    internal suspend fun retryHistory() {
+        if (!isShowingHistory || history != HistoryLoad.Failed) return
+        loadHistory()
+    }
+
+    private suspend fun loadHistory() {
+        val request = ++historyRequest
+        history = HistoryLoad.Loading
+        val result = try {
+            val timeZone = historyTimeZone()
+            HistoryLoad.Ready(buildMatchHistory(repository.history(INITIAL_LEAGUE_ID), timeZone))
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            HistoryLoad.Failed
+        }
+        if (isShowingHistory && request == historyRequest) {
+            history = result
+        }
+    }
+
+    internal fun openHistoryMatch(id: String, position: HistoryListPosition) {
+        if (!isShowingHistory) return
+        val ready = history as? HistoryLoad.Ready ?: return
+        val match = ready.days.asSequence().flatMap { it.matches }.firstOrNull { it.id == id } ?: return
+        historyListPosition = position
+        selectedHistoryMatch = match
+    }
+
+    fun backFromHistory() {
+        if (!isShowingHistory) return
+        if (selectedHistoryMatch != null) {
+            selectedHistoryMatch = null
+        } else {
+            screen = Screen.SCORES
+            history = HistoryLoad.Loading
+            historyListPosition = HistoryListPosition()
         }
     }
 

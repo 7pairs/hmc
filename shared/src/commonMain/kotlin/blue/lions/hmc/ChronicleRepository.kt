@@ -20,6 +20,14 @@ internal data class MatchRecord(
     val seats: List<SeatScore>,
 )
 
+internal data class SavedMatchSeat(val seat: Seat, val player: Player, val score: Int)
+internal data class SavedMatch(
+    val id: String,
+    val savedAtMillis: Long,
+    val rule: MatchRule,
+    val seats: List<SavedMatchSeat>,
+)
+
 internal enum class NameResult { SAVED, EMPTY, DUPLICATE, FAILED }
 internal enum class SaveResult { SAVED, MISSING, UNKNOWN, CONFLICT }
 
@@ -27,6 +35,7 @@ internal interface ChronicleRepository {
     suspend fun players(): List<Player>
     suspend fun writePlayer(id: String?, name: String): NameResult
     suspend fun currentRule(): MatchRule
+    suspend fun history(leagueId: String): List<SavedMatch>
     suspend fun save(record: MatchRecord): SaveResult
     suspend fun reconcile(record: MatchRecord): SaveResult
 }
