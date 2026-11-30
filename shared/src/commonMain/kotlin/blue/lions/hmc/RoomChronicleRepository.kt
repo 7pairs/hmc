@@ -11,7 +11,10 @@ import androidx.room.useWriterConnection
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.uuid.Uuid
 
-internal class RoomChronicleRepository(private val database: ChronicleDatabase) : ChronicleRepository {
+internal class RoomChronicleRepository(
+    private val database: ChronicleDatabase,
+    private val afterCorrectionCommit: () -> Unit = {},
+) : ChronicleRepository {
     private val dao = database.chronicle()
 
     override suspend fun players(): List<Player> = dao.players().map { Player(it.id, it.name) }
@@ -60,15 +63,7 @@ internal class RoomChronicleRepository(private val database: ChronicleDatabase) 
             connection.immediateTransaction {
                 val existing = compareRecord(record)
                 if (existing != SaveResult.MISSING) return@immediateTransaction existing
-                val players = record.seats.map { it.playerId }
-                if (record.leagueId != INITIAL_LEAGUE_ID ||
-                    record.seats.size != Seat.entries.size ||
-                    record.seats.map { it.seat }.toSet() != Seat.entries.toSet() ||
-                    players.distinct().size != Seat.entries.size ||
-                    dao.members(record.leagueId, players).size != Seat.entries.size
-                ) {
-                    return@immediateTransaction SaveResult.MISSING
-                }
+                if (!validSeats(record.leagueId, record.seats)) return@immediateTransaction SaveResult.MISSING
                 dao.insertMatch(record.matchEntity())
                 dao.insertSeats(record.seatEntities())
                 SaveResult.SAVED
@@ -87,6 +82,55 @@ internal class RoomChronicleRepository(private val database: ChronicleDatabase) 
     } catch (error: Exception) {
         if (error is CancellationException) throw error
         SaveResult.UNKNOWN
+    }
+
+    override suspend fun correct(correction: MatchCorrection): CorrectionResult = try {
+        val original = correction.original
+        val result = database.useWriterConnection { connection ->
+            connection.immediateTransaction {
+                if (compareRecord(original) != SaveResult.SAVED) return@immediateTransaction CorrectionResult.CONFLICT
+                if (!validSeats(original.leagueId, correction.seats)) return@immediateTransaction CorrectionResult.RETRY
+                val updated = original.copy(seats = correction.seats.sortedBy { it.seat })
+                dao.deleteSeats(original.id)
+                dao.insertSeats(updated.seatEntities())
+                CorrectionResult.SAVED
+            }
+        }
+        if (result == CorrectionResult.SAVED) afterCorrectionCommit()
+        result
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        reconcileCorrection(correction)
+    }
+
+    override suspend fun reconcileCorrection(correction: MatchCorrection): CorrectionResult = try {
+        database.useReaderConnection { connection ->
+            connection.deferredTransaction {
+                val original = correction.original
+                if (dao.match(original.id) != original.matchEntity()) {
+                    return@deferredTransaction CorrectionResult.CONFLICT
+                }
+                val seats = dao.seats(original.id).sortedBy { it.seat }
+                val updated = original.copy(seats = correction.seats)
+                when (seats) {
+                    updated.seatEntities().sortedBy { it.seat } -> CorrectionResult.SAVED
+                    original.seatEntities().sortedBy { it.seat } -> CorrectionResult.RETRY
+                    else -> CorrectionResult.CONFLICT
+                }
+            }
+        }
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        CorrectionResult.UNKNOWN
+    }
+
+    private suspend fun validSeats(leagueId: String, seats: List<SeatScore>): Boolean {
+        val players = seats.map { it.playerId }
+        return leagueId == INITIAL_LEAGUE_ID &&
+            seats.size == Seat.entries.size &&
+            seats.map { it.seat }.toSet() == Seat.entries.toSet() &&
+            players.distinct().size == Seat.entries.size &&
+            dao.members(leagueId, players).size == Seat.entries.size
     }
 
     private suspend fun compareRecord(record: MatchRecord): SaveResult {

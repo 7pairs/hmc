@@ -19,6 +19,12 @@ class AndroidChroniclePersistenceTest {
     @Test
     fun matchesForHistory() = exercise { matchesForHistory() }
 
+    @Test
+    fun correctionRoundTripAndConcurrentUpdates() = exercise { correctionRoundTripAndConcurrentUpdates() }
+
+    @Test
+    fun correctionReconcilesBeforeAndAfterCommit() = exercise { correctionReconcilesBeforeAndAfterCommit() }
+
     private fun exercise(test: suspend ChroniclePersistenceChecks.() -> Unit) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.cacheDir, "chronicle-test-${kotlin.uuid.Uuid.random()}")

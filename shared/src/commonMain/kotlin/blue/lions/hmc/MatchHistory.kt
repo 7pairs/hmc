@@ -19,14 +19,21 @@ internal data class HistoryDay(val date: LocalDate, val matches: List<HistoryMat
 internal data class HistoryListPosition(val index: Int = 0, val offset: Int = 0)
 
 internal data class HistoryMatch(
-    val id: String,
+    val saved: SavedMatch,
     val date: LocalDate,
     val time: String,
     val number: Int,
     val rows: List<ScoreResultRow>,
 ) {
+    val id: String get() = saved.id
+
     val leaders: List<String>
         get() = rows.filter { it.place == 1 }.map { it.name }
+
+    fun withSeats(seats: List<SavedMatchSeat>): HistoryMatch {
+        val updated = saved.copy(seats = seats)
+        return copy(saved = updated, rows = updated.resultRows())
+    }
 }
 
 internal fun buildMatchHistory(matches: List<SavedMatch>, timeZone: TimeZone): List<HistoryDay> =
@@ -38,7 +45,7 @@ internal fun buildMatchHistory(matches: List<SavedMatch>, timeZone: TimeZone): L
             val numbered = entries.mapIndexed { index, (match, local) ->
                 val hour = local.hour.toString().padStart(2, '0')
                 val minute = local.minute.toString().padStart(2, '0')
-                HistoryMatch(match.id, date, "$hour:$minute", index + 1, match.resultRows())
+                HistoryMatch(match, date, "$hour:$minute", index + 1, match.resultRows())
             }
             HistoryDay(date, numbered.asReversed())
         }

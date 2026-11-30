@@ -250,9 +250,19 @@ class ChronicleStateTest {
         assertNull(state.selectedHistoryMatch)
         assertEquals(Screen.HISTORY, state.screen)
         assertEquals(position, state.historyListPosition)
+        assertEquals(match.id, state.historyReturnMatchId)
+        state.finishHistoryReturn("different-match")
+        assertEquals(match.id, state.historyReturnMatchId)
+        state.finishHistoryReturn(match.id)
+        assertNull(state.historyReturnMatchId)
+        state.openHistoryMatch(match.id, position)
+        assertNull(state.historyReturnMatchId)
+        state.backFromHistory()
+        assertEquals(match.id, state.historyReturnMatchId)
         state.backFromHistory()
         assertTrue(state.canSave)
         assertEquals(HistoryListPosition(), state.historyListPosition)
+        assertNull(state.historyReturnMatchId)
     }
 
     @Test
@@ -325,6 +335,266 @@ class ChronicleStateTest {
         assertEquals(Screen.SCORES, state.screen)
     }
 
+    @Test
+    fun correctionUsesSavedRuleAndInvalidatesEditedConfirmation() = immediate {
+        loadRoster()
+        val match = correctionMatch()
+        repository.rule = repository.rule.copy(id = "new", points = PlacementPoints(60, 0, -10, -30))
+        val editor = openCorrection(match)
+        editor.confirm()
+        assertFalse(editor.canSave)
+        editor.select(0, "B")
+        assertEquals(listOf("B", "A", "C", "D"), editor.seats)
+        assertEquals(listOf("35000", "40000", "15000", "10000"), editor.fields.map { it.text.toString() })
+        editor.fields[0].setTextAndPlaceCursorAtEnd("45000")
+        editor.confirm()
+        assertFalse(editor.canSave)
+        assertNotNull(editor.visibleConfirmation.calculationError)
+        editor.fields[1].setTextAndPlaceCursorAtEnd("30000")
+        editor.confirm()
+        assertEquals(listOf("+65.0 pt", "+10.0 pt", "-25.0 pt", "-50.0 pt"), editor.visibleConfirmation.rows.map { it.points })
+        assertTrue(editor.canSave)
+        editor.fields[0].setTextAndPlaceCursorAtEnd("44000")
+        assertTrue(editor.visibleConfirmation.rows.isEmpty())
+        assertFalse(editor.canSave)
+        state.saveCorrection()
+        assertTrue(repository.corrections.isEmpty())
+    }
+
+    @Test
+    fun correctionUpdatesHistoryAndKeepsUnsavedNextMatch() = immediate {
+        prepareMatch()
+        val scores = state.fields.map { it.text.toString() }
+        val confirmation = state.visibleConfirmation
+        repository.saveResult = SaveResult.MISSING
+        state.save()
+        val pending = repository.saves.single()
+        val match = correctionMatch()
+        val editor = openCorrection(match)
+        val display = assertNotNull(state.selectedHistoryMatch)
+        correctScores(editor)
+        state.saveCorrection()
+        val updated = assertNotNull(state.selectedHistoryMatch)
+        assertEquals(display.id, updated.id)
+        assertEquals(display.date, updated.date)
+        assertEquals(display.time, updated.time)
+        assertEquals(display.number, updated.number)
+        assertEquals(listOf("A"), updated.leaders)
+        assertEquals(listOf("A"), assertIs<HistoryLoad.Ready>(state.history).days.single().matches.single().leaders)
+        assertNull(state.correction)
+        assertTrue(state.correctionSaved)
+        state.backFromHistory()
+        assertEquals(match.id, state.historyReturnMatchId)
+        state.backFromHistory()
+        assertEquals(scores, state.fields.map { it.text.toString() })
+        assertEquals(confirmation, state.visibleConfirmation)
+        assertTrue(state.canSave)
+        now++
+        state.save()
+        assertEquals(pending, repository.saves.last())
+    }
+
+    @Test
+    fun savingCorrectionPreservesPartiallyEnteredNextMatch() = immediate {
+        loadRoster()
+        state.select(1, "C")
+        state.fields[1].setTextAndPlaceCursorAtEnd("20000")
+        val saved = correctionMatch()
+        correctScores(openCorrection(saved))
+        state.saveCorrection()
+        assertNull(state.correction)
+        assertEquals(saved.id, repository.corrections.single().original.id)
+        state.backFromHistory()
+        state.backFromHistory()
+
+        assertEquals(Screen.SCORES, state.screen)
+        assertEquals(listOf(null, "C", null, null), state.seats)
+        assertEquals(listOf("", "20000", "", ""), state.fields.map { it.text.toString() })
+        assertFalse(state.canSave)
+        assertTrue(repository.saves.isEmpty())
+        state.select(0, "A")
+        state.fields[0].setTextAndPlaceCursorAtEnd("45000")
+        assertEquals(listOf("A", "C", null, null), state.seats)
+        assertEquals(listOf("45000", "20000", "", ""), state.fields.map { it.text.toString() })
+    }
+
+    @Test
+    fun savingCorrectionKeepsConfirmedNextMatchReadyForFirstSave() = immediate {
+        prepareMatch()
+        val seats = state.seats
+        val scores = state.fields.map { it.text.toString() }
+        val confirmation = state.visibleConfirmation
+        val saved = correctionMatch()
+        correctScores(openCorrection(saved))
+        state.saveCorrection()
+        assertNull(state.correction)
+        assertEquals(saved.id, repository.corrections.single().original.id)
+        state.backFromHistory()
+        state.backFromHistory()
+
+        assertEquals(Screen.SCORES, state.screen)
+        assertEquals(seats, state.seats)
+        assertEquals(scores, state.fields.map { it.text.toString() })
+        assertEquals(confirmation, state.visibleConfirmation)
+        assertTrue(state.canSave)
+        assertTrue(repository.saves.isEmpty())
+        now++
+        state.save()
+        val record = repository.saves.single()
+        assertEquals("match-1", record.id)
+        assertEquals(now, record.savedAtMillis)
+        assertEquals(INITIAL_RULE_ID, record.ruleId)
+        assertEquals(seats, record.seats.map { it.playerId })
+        assertEquals(scores.map(String::toInt), record.seats.map { it.score })
+    }
+
+    @Test
+    fun correctionPreservesUnconfirmedInputWhenDiscarded() = immediate {
+        loadRoster()
+        state.select(1, "C")
+        state.fields[1].setTextAndPlaceCursorAtEnd("20000")
+        val match = correctionMatch()
+        openCorrection(match)
+        state.backFromHistory()
+        assertNull(state.correction)
+        val editor = openCorrection(match)
+        editor.select(0, "B")
+        state.backFromHistory()
+        assertTrue(editor.showDiscard)
+        state.dismissCorrectionDiscard()
+        assertEquals("B", editor.seats[0])
+        state.backFromHistory()
+        state.discardCorrection()
+        assertNull(state.correction)
+        assertEquals("A", state.selectedHistoryMatch?.rows?.first()?.name)
+        assertTrue(repository.corrections.isEmpty())
+        state.backFromHistory()
+        state.backFromHistory()
+        assertEquals("C", state.seats[1])
+        assertEquals("20000", state.fields[1].text.toString())
+        assertFalse(state.canSave)
+    }
+
+    @Test
+    fun uncertainCorrectionPreservesRequestAndRetriesOnlyAfterReconciliation() = immediate {
+        loadRoster()
+        val editor = openCorrection(correctionMatch())
+        correctScores(editor)
+        val confirmation = editor.visibleConfirmation
+        repository.pauseCorrection = true
+        val saving = start { state.saveCorrection() }
+        assertEquals(CorrectionState.SAVING, editor.state)
+        state.saveCorrection()
+        state.backFromHistory()
+        assertFalse(editor.showDiscard)
+        assertEquals(1, repository.corrections.size)
+        assertNotNull(repository.correctionRequest).resume(CorrectionResult.UNKNOWN)
+        saving.check()
+        assertEquals(CorrectionState.UNKNOWN, editor.state)
+        editor.select(0, "B")
+        assertEquals("A", editor.seats[0])
+        assertFalse(editor.canEdit)
+        assertFalse(editor.canSave)
+        state.backFromHistory()
+        assertFalse(editor.showDiscard)
+        assertEquals(confirmation, editor.visibleConfirmation)
+
+        repository.pauseCorrectionLookup = true
+        val checking = start { state.reconcileCorrection() }
+        assertEquals(CorrectionState.CHECKING, editor.state)
+        state.reconcileCorrection()
+        assertEquals(1, repository.correctionLookups.size)
+        assertNotNull(repository.correctionLookupRequest).resume(CorrectionResult.UNKNOWN)
+        checking.check()
+        assertEquals(CorrectionState.UNKNOWN, editor.state)
+        repository.pauseCorrectionLookup = false
+        repository.correctionLookupResult = CorrectionResult.RETRY
+        state.reconcileCorrection()
+        assertEquals(CorrectionState.RETRY, editor.state)
+        assertTrue(editor.canEdit)
+        assertTrue(editor.canSave)
+        assertEquals(confirmation, editor.visibleConfirmation)
+
+        repository.pauseCorrection = false
+        repository.correctionResult = CorrectionResult.UNKNOWN
+        state.saveCorrection()
+        assertEquals(repository.corrections.first(), repository.corrections.last())
+        assertEquals(List(2) { repository.corrections.first() }, repository.correctionLookups)
+        repository.correctionLookupResult = CorrectionResult.SAVED
+        state.reconcileCorrection()
+        assertNull(state.correction)
+        assertEquals(listOf("A"), state.selectedHistoryMatch?.leaders)
+    }
+
+    @Test
+    fun correctionConflictReopensLatestOrReturnsToRefreshedList() = immediate {
+        loadRoster()
+        val match = correctionMatch()
+        val latestScores = listOf(40000, 35000, 15000, 10000)
+        val latest = match.copy(seats = match.seats.mapIndexed { index, seat ->
+            seat.copy(score = latestScores[index])
+        })
+        repository.correctionResult = CorrectionResult.CONFLICT
+        var editor = openCorrection(match)
+        correctScores(editor)
+        state.saveCorrection()
+        assertEquals(CorrectionState.CONFLICT, editor.state)
+        state.backFromHistory()
+        assertFalse(editor.showDiscard)
+        state.saveCorrection()
+        assertEquals(1, repository.corrections.size)
+        repository.pauseHistory = true
+        val reopening = start { state.reopenCorrection() }
+        state.reopenCorrection()
+        state.backFromHistory()
+        assertEquals(CorrectionState.RELOADING, editor.state)
+        assertEquals(1, repository.historyRequests.size)
+        repository.historyRequests.single().resumeWithException(IllegalStateException("read failed"))
+        reopening.check()
+        assertEquals(CorrectionState.RELOAD_FAILED, editor.state)
+        repository.pauseHistory = false
+        repository.historyMatches = listOf(latest)
+        state.reopenCorrection()
+        assertNull(state.correction)
+        assertEquals("40,000", state.selectedHistoryMatch?.rows?.first()?.score)
+        assertEquals(listOf("A"), assertIs<HistoryLoad.Ready>(state.history).days.single().matches.single().leaders)
+
+        state.openCorrection()
+        editor = assertNotNull(state.correction)
+        correctScores(editor)
+        repository.correctionResult = CorrectionResult.UNKNOWN
+        state.saveCorrection()
+        repository.correctionLookupResult = CorrectionResult.CONFLICT
+        state.reconcileCorrection()
+        assertEquals(CorrectionState.CONFLICT, editor.state)
+        repository.historyMatches = emptyList()
+        state.reopenCorrection()
+        assertNull(state.correction)
+        assertNull(state.selectedHistoryMatch)
+        assertTrue(assertIs<HistoryLoad.Ready>(state.history).days.isEmpty())
+    }
+
+    private suspend fun openCorrection(match: SavedMatch): MatchCorrectionState {
+        repository.historyMatches = listOf(match)
+        if (state.screen == Screen.SCORES) state.openHistory()
+        state.openHistoryMatch(match.id, HistoryListPosition())
+        state.openCorrection()
+        return assertNotNull(state.correction)
+    }
+
+    private fun correctScores(editor: MatchCorrectionState) {
+        editor.fields[0].setTextAndPlaceCursorAtEnd("45000")
+        editor.fields[1].setTextAndPlaceCursorAtEnd("30000")
+        editor.confirm()
+        assertTrue(editor.canSave)
+    }
+
+    private fun correctionMatch(): SavedMatch {
+        val match = historyMatch("saved")
+        val scores = listOf(35000, 40000, 15000, 10000)
+        return match.copy(seats = match.seats.mapIndexed { index, seat -> seat.copy(score = scores[index]) })
+    }
+
     private fun historyMatch(id: String): SavedMatch {
         val scores = listOf(20100, 50000, -1100, 31000)
         return SavedMatch(id, now, repository.rule, Seat.entries.mapIndexed { index, seat ->
@@ -350,6 +620,15 @@ class ChronicleStateTest {
         val roster = mutableListOf<Player>()
         val saves = mutableListOf<MatchRecord>()
         val lookups = mutableListOf<MatchRecord>()
+        val corrections = mutableListOf<MatchCorrection>()
+        val correctionLookups = mutableListOf<MatchCorrection>()
+        var correctionResult = CorrectionResult.SAVED
+        var correctionLookupResult = CorrectionResult.UNKNOWN
+        var pauseCorrection = false
+        var pauseCorrectionLookup = false
+        var correctionRequest: Continuation<CorrectionResult>? = null
+        var correctionLookupRequest: Continuation<CorrectionResult>? = null
+        var historyMatches = emptyList<SavedMatch>()
         var rule = MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30))
         var saveResult = SaveResult.SAVED
         var lookup = SaveResult.UNKNOWN
@@ -366,7 +645,7 @@ class ChronicleStateTest {
             if (pauseRule) suspendCoroutine { ruleRequest = it } else rule
         override suspend fun history(leagueId: String): List<SavedMatch> {
             assertEquals(INITIAL_LEAGUE_ID, leagueId)
-            return if (pauseHistory) suspendCoroutine { historyRequests += it } else emptyList()
+            return if (pauseHistory) suspendCoroutine { historyRequests += it } else historyMatches
         }
         override suspend fun writePlayer(id: String?, name: String): NameResult {
             if (name.isEmpty()) return NameResult.EMPTY
@@ -386,6 +665,14 @@ class ChronicleStateTest {
         override suspend fun reconcile(record: MatchRecord): SaveResult {
             lookups += record
             return if (pauseLookup) suspendCoroutine { lookupRequest = it } else lookup
+        }
+        override suspend fun correct(correction: MatchCorrection): CorrectionResult {
+            corrections += correction
+            return if (pauseCorrection) suspendCoroutine { correctionRequest = it } else correctionResult
+        }
+        override suspend fun reconcileCorrection(correction: MatchCorrection): CorrectionResult {
+            correctionLookups += correction
+            return if (pauseCorrectionLookup) suspendCoroutine { correctionLookupRequest = it } else correctionLookupResult
         }
     }
 
