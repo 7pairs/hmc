@@ -134,6 +134,9 @@ internal interface ChronicleDao {
     @Query("SELECT * FROM match_seats WHERE matchId = :id")
     suspend fun seats(id: String): List<SeatEntity>
 
+    @Query("DELETE FROM match_seats WHERE matchId = :id")
+    suspend fun deleteSeats(id: String)
+
     @Insert
     suspend fun insertMatch(match: MatchEntity)
 

@@ -20,15 +20,35 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-internal class HistoryScreenCheck(repository: ChronicleRepository) {
+internal class HistoryScreenCheck(private val repository: ChronicleRepository) {
     private val saveGate = CompletableDeferred<SaveResult>()
     private val reconcileGate = CompletableDeferred<SaveResult>()
     private var failNextRead = false
+    private var uncertainCorrectionId: String? = null
+    private var failNextCorrectionLookup = false
     private var ready by mutableStateOf(false)
+    private var preparingCorrection by mutableStateOf(false)
     private val state = ChronicleState(
         object : ChronicleRepository by repository {
             override suspend fun save(record: MatchRecord): SaveResult = saveGate.await()
             override suspend fun reconcile(record: MatchRecord): SaveResult = reconcileGate.await()
+
+            override suspend fun correct(correction: MatchCorrection): CorrectionResult {
+                if (correction.original.id == uncertainCorrectionId) {
+                    uncertainCorrectionId = null
+                    failNextCorrectionLookup = true
+                    return CorrectionResult.UNKNOWN
+                }
+                return repository.correct(correction)
+            }
+
+            override suspend fun reconcileCorrection(correction: MatchCorrection): CorrectionResult {
+                if (failNextCorrectionLookup) {
+                    failNextCorrectionLookup = false
+                    return CorrectionResult.UNKNOWN
+                }
+                return repository.reconcileCorrection(correction)
+            }
 
             override suspend fun history(leagueId: String): List<SavedMatch> {
                 if (failNextRead) {
@@ -60,9 +80,28 @@ internal class HistoryScreenCheck(repository: ChronicleRepository) {
         }
     }
 
+    private fun prepareCorrection(scope: CoroutineScope) {
+        if (preparingCorrection || state.screen != Screen.SCORES || !state.canEdit) return
+        preparingCorrection = true
+        scope.launch {
+            try {
+                val scores = listOf(35000, 40000, 15000, 10000)
+                val record = MatchRecord(
+                    Uuid.random().toString(), Clock.System.now().toEpochMilliseconds(), INITIAL_LEAGUE_ID, INITIAL_RULE_ID,
+                    Seat.entries.mapIndexed { index, seat -> SeatScore(seat, state.players[index].id, scores[index]) },
+                )
+                check(repository.save(record) == SaveResult.SAVED)
+                uncertainCorrectionId = record.id
+                state.openHistory()
+            } finally {
+                preparingCorrection = false
+            }
+        }
+    }
+
     @Composable
     fun Content(scope: CoroutineScope) {
-        if (!ready) {
+        if (!ready || preparingCorrection) {
             Text("検証の準備中", modifier = Modifier.safeDrawingPadding())
             return
         }
@@ -70,10 +109,18 @@ internal class HistoryScreenCheck(repository: ChronicleRepository) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             if (state.screen == Screen.SCORES) {
                 when (state.saveState) {
-                    SaveState.IDLE -> Button(onClick = {
-                        failNextRead = true
-                        scope.launch { state.openHistory() }
-                    }) { Text("履歴の読み込み失敗を再現する") }
+                    SaveState.IDLE -> {
+                        Button(onClick = {
+                            scope.launch {
+                                if (preparingCorrection || state.screen != Screen.SCORES || !state.canEdit) return@launch
+                                failNextRead = true
+                                state.openHistory()
+                            }
+                        }) { Text("履歴の読み込み失敗を再現する") }
+                        Button(onClick = { prepareCorrection(scope) }) {
+                            Text("訂正の成否不明を再現する")
+                        }
+                    }
                     SaveState.WORKING -> Button(onClick = { saveGate.complete(SaveResult.UNKNOWN) }) {
                         Text("成否不明に進める")
                     }

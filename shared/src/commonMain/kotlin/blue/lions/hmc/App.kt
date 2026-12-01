@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -106,35 +107,7 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
             Text("半荘履歴")
         }
 
-        state.fields.forEachIndexed { index, field ->
-            val error = visibleConfirmation.fieldErrors[index]
-            Column {
-                Text(scoreSeatNames[index], style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PlayerSelector(
-                        player = state.seats[index],
-                        candidates = state.players,
-                        enabled = state.canEdit,
-                        error = visibleConfirmation.playerErrors[index],
-                        modifier = Modifier.weight(1f),
-                        onSelect = { player -> state.select(index, player) },
-                    )
-                    OutlinedTextField(
-                        state = field,
-                        enabled = state.canEdit,
-                        modifier = Modifier.weight(1f),
-                        label = { Text("素点（点）") },
-                        supportingText = if (error == null) null else {
-                            { Text(error) }
-                        },
-                        isError = error != null,
-                        inputTransformation = scoreInputTransformation,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberSigned),
-                        lineLimits = TextFieldLineLimits.SingleLine,
-                    )
-                }
-            }
-        }
+        ScoreFields(state.fields, state.seats, state.players, state.canEdit, visibleConfirmation, state::select)
 
         Button(enabled = state.canEdit, onClick = {
             focusManager.clearFocus()
@@ -143,27 +116,7 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
             Text("成績を確認")
         }
 
-        visibleConfirmation.calculationError?.let { message ->
-            Text(message, color = MaterialTheme.colorScheme.error)
-        }
-        if (visibleConfirmation.rows.isNotEmpty()) {
-            Text("半荘の成績", style = MaterialTheme.typography.titleLarge)
-            visibleConfirmation.rows.forEachIndexed { index, result ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("${scoreSeatNames[index]} ${result.name}", style = MaterialTheme.typography.titleMedium)
-                        Text("${result.score} 点")
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("${result.place}位")
-                        Text(result.points, style = MaterialTheme.typography.titleMedium)
-                    }
-                }
-            }
-        }
+        ScoreResults(visibleConfirmation)
         Button(enabled = state.canSave, onClick = {
             focusManager.clearFocus()
             scope.launch { state.save() }
@@ -188,6 +141,72 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
                 "同じ半荘IDに別の内容が保存されています。",
                 color = MaterialTheme.colorScheme.error,
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun ScoreFields(
+    fields: List<TextFieldState>,
+    seats: List<String?>,
+    players: List<Player>,
+    enabled: Boolean,
+    confirmation: ScoreConfirmation,
+    onSelect: (Int, String) -> Unit,
+) {
+    fields.forEachIndexed { index, field ->
+        val error = confirmation.fieldErrors[index]
+        Column {
+            Text(scoreSeatNames[index], style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PlayerSelector(
+                    player = seats[index],
+                    candidates = players,
+                    enabled = enabled,
+                    error = confirmation.playerErrors[index],
+                    modifier = Modifier.weight(1f),
+                    onSelect = { player -> onSelect(index, player) },
+                )
+                OutlinedTextField(
+                    state = field,
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f),
+                    label = { Text("素点（点）") },
+                    supportingText = if (error == null) null else {
+                        { Text(error) }
+                    },
+                    isError = error != null,
+                    inputTransformation = scoreInputTransformation,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberSigned),
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ScoreResults(confirmation: ScoreConfirmation) {
+    confirmation.calculationError?.let { message ->
+        Text(message, color = MaterialTheme.colorScheme.error)
+    }
+    if (confirmation.rows.isNotEmpty()) {
+        Text("半荘の成績", style = MaterialTheme.typography.titleLarge)
+        confirmation.rows.forEachIndexed { index, result ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("${scoreSeatNames[index]} ${result.name}", style = MaterialTheme.typography.titleMedium)
+                    Text("${result.score} 点")
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("${result.place}位")
+                    Text(result.points, style = MaterialTheme.typography.titleMedium)
+                }
+            }
         }
     }
 }

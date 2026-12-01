@@ -21,6 +21,12 @@ class IosChroniclePersistenceTest {
     @Test
     fun matchesForHistory() = exercise { matchesForHistory() }
 
+    @Test
+    fun correctionRoundTripAndConcurrentUpdates() = exercise { correctionRoundTripAndConcurrentUpdates() }
+
+    @Test
+    fun correctionReconcilesBeforeAndAfterCommit() = exercise { correctionReconcilesBeforeAndAfterCommit() }
+
     @OptIn(ExperimentalForeignApi::class)
     private fun exercise(test: suspend ChroniclePersistenceChecks.() -> Unit) = runBlocking {
         val directory = NSTemporaryDirectory() + "chronicle-test-" + Uuid.random()

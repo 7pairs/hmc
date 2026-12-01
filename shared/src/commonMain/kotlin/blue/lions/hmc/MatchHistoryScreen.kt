@@ -10,11 +10,16 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -23,12 +28,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.number
@@ -36,25 +45,34 @@ import kotlinx.datetime.number
 @Composable
 internal fun MatchHistoryScreen(state: ChronicleState, scope: CoroutineScope) {
     val selected = state.selectedHistoryMatch
-    val position = state.historyListPosition
-    val listState = rememberLazyListState(position.index, position.offset)
+    val correction = state.correction
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = state::backFromHistory) { Text("戻る") }
+            TextButton(
+                enabled = correction?.state !in setOf(CorrectionState.SAVING, CorrectionState.CHECKING, CorrectionState.RELOADING),
+                onClick = state::backFromHistory,
+            ) { Text("戻る") }
             Text(
-                if (selected == null) "半荘履歴" else "半荘の詳細",
+                when {
+                    correction != null -> "半荘の訂正"
+                    selected != null -> "半荘の詳細"
+                    else -> "半荘履歴"
+                },
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.semantics { heading() },
             )
         }
         HorizontalDivider()
 
-        if (selected != null) {
-            HistoryDetails(selected)
+        if (selected != null && correction != null) {
+            CorrectionStatus(correction.state, state, scope)
+            HistoryCorrection(selected, correction, state, scope)
+        } else if (selected != null) {
+            HistoryDetails(selected, state.correctionSaved, state::openCorrection)
         } else {
             when (val history = state.history) {
                 HistoryLoad.Loading -> CircularProgressIndicator(Modifier.padding(16.dp))
@@ -70,28 +88,57 @@ internal fun MatchHistoryScreen(state: ChronicleState, scope: CoroutineScope) {
                 is HistoryLoad.Ready -> if (history.days.isEmpty()) {
                     Text("保存済みの半荘はありません", modifier = Modifier.padding(16.dp))
                 } else {
-                    LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
-                        for ((date, matches) in history.days) {
-                            item(key = "date:$date") {
-                                Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-                                    Text(
-                                        date.label(),
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                                            .semantics { heading() },
-                                        style = MaterialTheme.typography.titleSmall,
-                                    )
-                                }
-                            }
-                            items(matches, key = { "match:${it.id}" }) { match ->
-                                HistoryMatchRow(match) {
-                                    state.openHistoryMatch(
-                                        match.id,
-                                        HistoryListPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset),
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    MatchHistoryList(history.days, state)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MatchHistoryList(days: List<HistoryDay>, state: ChronicleState) {
+    val position = state.historyListPosition
+    val listState = rememberLazyListState(position.index, position.offset)
+    val returnId = state.historyReturnMatchId
+    LaunchedEffect(returnId, days) {
+        if (returnId == null) return@LaunchedEffect
+        val layout = snapshotFlow { listState.layoutInfo }.first { it.visibleItemsInfo.isNotEmpty() }
+        val alreadyVisible = layout.visibleItemsInfo.any { item ->
+            item.key == "match:$returnId" && item.offset < layout.viewportEndOffset &&
+                item.offset + item.size > layout.viewportStartOffset
+        }
+        if (!alreadyVisible) {
+            var headerIndex = 0
+            for (day in days) {
+                val matchIndex = day.matches.indexOfFirst { it.id == returnId }
+                if (matchIndex >= 0) {
+                    listState.scrollToItem(headerIndex + 1 + matchIndex)
+                    break
+                }
+                headerIndex += 1 + day.matches.size
+            }
+        }
+        state.finishHistoryReturn(returnId)
+    }
+
+    LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
+        for ((date, matches) in days) {
+            item(key = "date:$date") {
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+                    Text(
+                        date.label(),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                            .semantics { heading() },
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                }
+            }
+            items(matches, key = { "match:${it.id}" }) { match ->
+                HistoryMatchRow(match) {
+                    state.openHistoryMatch(
+                        match.id,
+                        HistoryListPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset),
+                    )
                 }
             }
         }
@@ -122,7 +169,7 @@ private fun HistoryMatchRow(match: HistoryMatch, onClick: () -> Unit) {
 }
 
 @Composable
-private fun HistoryDetails(match: HistoryMatch) {
+private fun HistoryDetails(match: HistoryMatch, correctionSaved: Boolean, onCorrect: () -> Unit) {
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -131,12 +178,99 @@ private fun HistoryDetails(match: HistoryMatch) {
         item {
             Text("${match.date.label()}　${match.number}半荘目　${match.time}", style = MaterialTheme.typography.titleMedium)
         }
+        if (correctionSaved) item { Text("訂正を保存しました") }
         items(Seat.entries, key = { it.name }) { seat ->
             val row = match.rows[seat.ordinal]
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("${scoreSeatNames[seat.ordinal]}　${row.name}", style = MaterialTheme.typography.titleMedium)
                 Text("${row.score} 点　${row.place}位　${row.points}")
                 HorizontalDivider()
+            }
+        }
+        item {
+            OutlinedButton(onClick = onCorrect) { Text("半荘を訂正") }
+        }
+    }
+}
+
+@Composable
+private fun HistoryCorrection(
+    match: HistoryMatch,
+    editor: MatchCorrectionState,
+    state: ChronicleState,
+    scope: CoroutineScope,
+) {
+    val focusManager = LocalFocusManager.current
+    val confirmation = editor.visibleConfirmation
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("${match.number}半荘目　${match.date.label()} ${match.time}", style = MaterialTheme.typography.titleMedium)
+        ScoreFields(editor.fields, editor.seats, editor.candidates, editor.canEdit, confirmation, editor::select)
+        Text("選手を入れ替えても、素点は席に残ります。")
+        Button(enabled = editor.canEdit, onClick = {
+            focusManager.clearFocus()
+            editor.confirm()
+        }) { Text("成績を確認") }
+
+        ScoreResults(confirmation)
+        Button(enabled = editor.canSave, onClick = {
+            focusManager.clearFocus()
+            scope.launch { state.saveCorrection() }
+        }) { Text("訂正を保存") }
+    }
+
+    if (editor.showDiscard) {
+        AlertDialog(
+            onDismissRequest = state::dismissCorrectionDiscard,
+            title = { Text("変更を破棄しますか？") },
+            text = { Text("入力した訂正は保存されません。") },
+            confirmButton = {
+                TextButton(onClick = state::discardCorrection) { Text("破棄する") }
+            },
+            dismissButton = {
+                TextButton(onClick = state::dismissCorrectionDiscard) { Text("編集を続ける") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CorrectionStatus(status: CorrectionState, state: ChronicleState, scope: CoroutineScope) {
+    if (status == CorrectionState.EDITING) return
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        when (status) {
+            CorrectionState.EDITING -> Unit
+            CorrectionState.SAVING -> Text("保存中")
+            CorrectionState.CHECKING -> Text("保存結果を確認中")
+            CorrectionState.RELOADING -> Text("半荘を読み込み中")
+            CorrectionState.RETRY -> Text(
+                "訂正を保存できませんでした。もう一度お試しください。",
+                color = MaterialTheme.colorScheme.error,
+            )
+            CorrectionState.UNKNOWN -> {
+                Text("保存結果を確認できませんでした。", color = MaterialTheme.colorScheme.error)
+                OutlinedButton(onClick = { scope.launch { state.reconcileCorrection() } }) {
+                    Text("保存結果を確認")
+                }
+            }
+            CorrectionState.CONFLICT, CorrectionState.RELOAD_FAILED -> {
+                val message = if (status == CorrectionState.CONFLICT) {
+                    "記録が変わりました。半荘を開き直してください。"
+                } else {
+                    "半荘を読み込めませんでした。"
+                }
+                Text(message, color = MaterialTheme.colorScheme.error)
+                OutlinedButton(onClick = { scope.launch { state.reopenCorrection() } }) {
+                    Text("半荘を開き直す")
+                }
             }
         }
     }

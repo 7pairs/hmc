@@ -30,6 +30,8 @@ internal data class SavedMatch(
 
 internal enum class NameResult { SAVED, EMPTY, DUPLICATE, FAILED }
 internal enum class SaveResult { SAVED, MISSING, UNKNOWN, CONFLICT }
+internal enum class CorrectionResult { SAVED, RETRY, UNKNOWN, CONFLICT }
+internal data class MatchCorrection(val original: MatchRecord, val seats: List<SeatScore>)
 
 internal interface ChronicleRepository {
     suspend fun players(): List<Player>
@@ -38,4 +40,6 @@ internal interface ChronicleRepository {
     suspend fun history(leagueId: String): List<SavedMatch>
     suspend fun save(record: MatchRecord): SaveResult
     suspend fun reconcile(record: MatchRecord): SaveResult
+    suspend fun correct(correction: MatchCorrection): CorrectionResult
+    suspend fun reconcileCorrection(correction: MatchCorrection): CorrectionResult
 }

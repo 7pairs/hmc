@@ -62,6 +62,12 @@ class ChronicleState internal constructor(
         private set
     internal var historyListPosition = HistoryListPosition()
         private set
+    internal var historyReturnMatchId: String? = null
+        private set
+    internal var correction by mutableStateOf<MatchCorrectionState?>(null)
+        private set
+    internal var correctionSaved by mutableStateOf(false)
+        private set
     private var historyRequest = 0
     private var loadingPlayers = false
     private var resumeRegistration = draft?.showRegistration == true
@@ -154,8 +160,7 @@ class ChronicleState internal constructor(
         val request = ++historyRequest
         history = HistoryLoad.Loading
         val result = try {
-            val timeZone = historyTimeZone()
-            HistoryLoad.Ready(buildMatchHistory(repository.history(INITIAL_LEAGUE_ID), timeZone))
+            readHistory()
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             HistoryLoad.Failed
@@ -165,22 +170,116 @@ class ChronicleState internal constructor(
         }
     }
 
+    private suspend fun readHistory(): HistoryLoad.Ready {
+        val timeZone = historyTimeZone()
+        return HistoryLoad.Ready(buildMatchHistory(repository.history(INITIAL_LEAGUE_ID), timeZone))
+    }
+
     internal fun openHistoryMatch(id: String, position: HistoryListPosition) {
-        if (!isShowingHistory) return
+        if (!isShowingHistory || selectedHistoryMatch != null) return
         val ready = history as? HistoryLoad.Ready ?: return
         val match = ready.days.asSequence().flatMap { it.matches }.firstOrNull { it.id == id } ?: return
         historyListPosition = position
+        historyReturnMatchId = null
+        correctionSaved = false
         selectedHistoryMatch = match
+    }
+
+    internal fun finishHistoryReturn(matchId: String) {
+        if (historyReturnMatchId == matchId) historyReturnMatchId = null
+    }
+
+    internal fun openCorrection() {
+        val match = selectedHistoryMatch ?: return
+        if (correction != null) return
+        correctionSaved = false
+        correction = MatchCorrectionState(match.saved, players)
+    }
+
+    internal suspend fun saveCorrection() {
+        val editor = correction ?: return
+        if (!editor.canSave) return
+        val request = editor.request()
+        editor.pending = request
+        editor.state = CorrectionState.SAVING
+        applyCorrectionResult(editor, request, repository.correct(request))
+    }
+
+    internal suspend fun reconcileCorrection() {
+        val editor = correction ?: return
+        if (editor.state != CorrectionState.UNKNOWN) return
+        val request = checkNotNull(editor.pending)
+        editor.state = CorrectionState.CHECKING
+        applyCorrectionResult(editor, request, repository.reconcileCorrection(request))
+    }
+
+    private fun applyCorrectionResult(editor: MatchCorrectionState, request: MatchCorrection, result: CorrectionResult) {
+        if (result != CorrectionResult.UNKNOWN) editor.pending = null
+        when (result) {
+            CorrectionResult.SAVED -> {
+                val updated = checkNotNull(selectedHistoryMatch).withSeats(editor.savedSeats(request))
+                val ready = history as HistoryLoad.Ready
+                history = HistoryLoad.Ready(ready.days.map { day ->
+                    if (day.date == updated.date) {
+                        day.copy(matches = day.matches.map { if (it.id == updated.id) updated else it })
+                    } else {
+                        day
+                    }
+                })
+                selectedHistoryMatch = updated
+                correctionSaved = true
+                correction = null
+            }
+            CorrectionResult.RETRY -> editor.state = CorrectionState.RETRY
+            CorrectionResult.UNKNOWN -> editor.state = CorrectionState.UNKNOWN
+            CorrectionResult.CONFLICT -> editor.state = CorrectionState.CONFLICT
+        }
+    }
+
+    internal suspend fun reopenCorrection() {
+        val editor = correction ?: return
+        if (editor.state != CorrectionState.CONFLICT && editor.state != CorrectionState.RELOAD_FAILED) return
+        val id = checkNotNull(selectedHistoryMatch).id
+        editor.state = CorrectionState.RELOADING
+        val ready = try {
+            readHistory()
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            editor.state = CorrectionState.RELOAD_FAILED
+            return
+        }
+        history = ready
+        selectedHistoryMatch = ready.days.asSequence().flatMap { it.matches }.firstOrNull { it.id == id }
+        correction = null
+    }
+
+    internal fun dismissCorrectionDiscard() {
+        correction?.showDiscard = false
+    }
+
+    internal fun discardCorrection() {
+        if (correction?.showDiscard == true) correction = null
     }
 
     fun backFromHistory() {
         if (!isShowingHistory) return
-        if (selectedHistoryMatch != null) {
+        val editor = correction
+        if (editor != null) {
+            if (editor.canEdit) {
+                if (editor.hasChanges) editor.showDiscard = true else correction = null
+            }
+            return
+        }
+        val match = selectedHistoryMatch
+        if (match != null) {
+            historyReturnMatchId = match.id
+            correctionSaved = false
             selectedHistoryMatch = null
         } else {
             screen = Screen.SCORES
             history = HistoryLoad.Loading
             historyListPosition = HistoryListPosition()
+            historyReturnMatchId = null
         }
     }
 
