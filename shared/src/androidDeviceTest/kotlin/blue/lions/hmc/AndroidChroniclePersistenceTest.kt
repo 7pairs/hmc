@@ -20,6 +20,16 @@ class AndroidChroniclePersistenceTest {
     fun matchesForHistory() = exercise { matchesForHistory() }
 
     @Test
+    fun standingsUseEachSavedRuleAndOnlyTheRequestedLeague() = exercise {
+        standingsUseEachSavedRuleAndOnlyTheRequestedLeague()
+    }
+
+    @Test
+    fun correctingASeatTransfersItsPointsAndAppearanceAfterReopening() = exercise {
+        correctingASeatTransfersItsPointsAndAppearanceAfterReopening()
+    }
+
+    @Test
     fun correctionRoundTripAndConcurrentUpdates() = exercise { correctionRoundTripAndConcurrentUpdates() }
 
     @Test

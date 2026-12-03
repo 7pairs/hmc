@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
         savedStateRegistry.registerSavedStateProvider(CHRONICLE_TASK_STATE, model.state::saveAndroidTaskState)
         setContent {
             BackHandler(enabled = model.state.isShowingHistory, onBack = model.state::backFromHistory)
+            BackHandler(enabled = model.state.isShowingStandings, onBack = model.state::backFromStandings)
             App(model.state, model.viewModelScope)
         }
     }

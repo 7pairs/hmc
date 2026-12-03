@@ -97,6 +97,16 @@ internal interface ChronicleDao {
     @Query("SELECT * FROM players ORDER BY rowid")
     suspend fun players(): List<PlayerEntity>
 
+    @Query(
+        """
+        SELECT players.* FROM players
+        JOIN league_members ON league_members.playerId = players.id
+        WHERE league_members.leagueId = :leagueId
+        ORDER BY players.rowid
+        """,
+    )
+    suspend fun leaguePlayers(leagueId: String): List<PlayerEntity>
+
     @Query("SELECT id FROM players WHERE name = :name")
     suspend fun playerIdByName(name: String): String?
 
