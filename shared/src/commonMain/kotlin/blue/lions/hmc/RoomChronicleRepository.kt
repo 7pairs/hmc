@@ -45,6 +45,14 @@ internal class RoomChronicleRepository(
 
     override suspend fun currentRule(): MatchRule = dao.currentRule(INITIAL_LEAGUE_ID).toMatchRule()
 
+    override suspend fun standingsSource(leagueId: String): LeagueStandingsSource =
+        database.useReaderConnection { connection ->
+            connection.deferredTransaction {
+                val members = dao.leaguePlayers(leagueId).map { Player(it.id, it.name) }
+                LeagueStandingsSource(members, history(leagueId))
+            }
+        }
+
     override suspend fun history(leagueId: String): List<SavedMatch> =
         dao.history(leagueId).groupBy { it.matchId }.map { (id, rows) ->
             val first = rows.first()

@@ -222,6 +222,82 @@ class ChronicleStateTest {
     }
 
     @Test
+    fun standingsFailureAllowsReturningWithTheDraftAndRetryingTheRead() = immediate {
+        loadRoster()
+        state.select(0, "A")
+        state.fields[0].setTextAndPlaceCursorAtEnd("45000")
+        repository.pauseStandings = true
+        val read = start { state.openStandings() }
+        assertEquals(StandingsLoad.Loading, state.standings)
+        repository.standingsRequests.removeAt(0).resumeWithException(IllegalStateException("read failed"))
+        read.check()
+        assertEquals(StandingsLoad.Failed, state.standings)
+        state.backFromStandings()
+        assertEquals(Screen.SCORES, state.screen)
+        assertEquals("A", state.seats[0])
+        assertEquals("45000", state.fields[0].text.toString())
+        state.confirm()
+        val invalid = state.visibleConfirmation
+        assertTrue(invalid.fieldErrors.any { it != null })
+
+        val reopened = start { state.openStandings() }
+        repository.standingsRequests.removeAt(0).resumeWithException(IllegalStateException("read failed"))
+        reopened.check()
+        val retried = start { state.retryStandings() }
+        assertEquals(StandingsLoad.Loading, state.standings)
+        repository.standingsRequests.removeAt(0).resume(LeagueStandingsSource(repository.roster, emptyList()))
+        retried.check()
+        assertEquals(0, assertIs<StandingsLoad.Ready>(state.standings).result.matchCount)
+        state.backFromStandings()
+        assertEquals(invalid, state.visibleConfirmation)
+    }
+
+    @Test
+    fun standingsKeepTheNewerResultWhenAnEarlierReadCompletes() = immediate {
+        loadRoster()
+        repository.pauseStandings = true
+        for (failed in listOf(false, true)) {
+            val earlier = start { state.openStandings() }
+            state.backFromStandings()
+            val newer = start { state.openStandings() }
+            val current = LeagueStandingsSource(repository.roster, listOf(historyMatch("current")))
+            repository.standingsRequests.removeAt(1).resume(current)
+            newer.check()
+            val expected = StandingsLoad.Ready(calculateLeagueStandings(current))
+            assertEquals(expected, state.standings)
+            val old = repository.standingsRequests.removeAt(0)
+            if (failed) old.resumeWithException(IllegalStateException("old read failed"))
+            else old.resume(LeagueStandingsSource(repository.roster, emptyList()))
+            earlier.check()
+            assertEquals(expected, state.standings)
+            state.backFromStandings()
+        }
+    }
+
+    @Test
+    fun standingsPreserveTheConfirmedMatchAndPendingSaveRequest() = immediate {
+        prepareMatch()
+        val confirmation = state.visibleConfirmation
+        state.openStandings()
+        state.backFromStandings()
+        assertEquals(confirmation, state.visibleConfirmation)
+        assertTrue(state.canSave)
+        repository.saveResult = SaveResult.MISSING
+        state.save()
+        assertEquals(SaveState.FAILED, state.saveState)
+        assertNotNull(repository.saves.single())
+        state.openStandings()
+        assertEquals(Screen.STANDINGS, state.screen)
+        state.backFromStandings()
+        assertEquals(confirmation, state.visibleConfirmation)
+        now++
+        repository.saveResult = SaveResult.SAVED
+        state.save()
+        assertEquals(2, repository.saves.size)
+        assertEquals(repository.saves.first(), repository.saves.last())
+    }
+
+    @Test
     fun historyDistinguishesLoadingEmptyAndFailureAndCanRetry() = immediate {
         prepareMatch()
         repository.pauseHistory = true
@@ -309,28 +385,42 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun historyCannotOpenWhileConfirmingOrWaitingForAnUncertainSave() = immediate {
-        prepareMatch()
+    fun historyAndStandingsCannotOpenWhileConfirmingOrWaitingForAnUncertainSave() = immediate {
+        loadRoster()
+        state.openStandings()
+        assertEquals(Screen.STANDINGS, state.screen)
+        state.backFromStandings()
+        fillAndConfirmMatch()
         repository.pauseRule = true
         val confirming = start { state.confirm() }
         state.openHistory()
+        state.openStandings()
         assertEquals(Screen.SCORES, state.screen)
         assertNotNull(repository.ruleRequest).resume(repository.rule)
         confirming.check()
 
-        repository.saveResult = SaveResult.UNKNOWN
-        state.save()
+        repository.pause = true
+        val saving = start { state.save() }
         state.openHistory()
+        state.openStandings()
+        assertEquals(SaveState.WORKING, state.saveState)
+        assertEquals(Screen.SCORES, state.screen)
+        assertNotNull(repository.pending).resume(SaveResult.UNKNOWN)
+        saving.check()
+        state.openHistory()
+        state.openStandings()
         assertEquals(SaveState.UNKNOWN, state.saveState)
         assertEquals(Screen.SCORES, state.screen)
         repository.pauseLookup = true
         val checking = start { state.reconcile() }
         state.openHistory()
+        state.openStandings()
         assertEquals(SaveState.CHECKING, state.saveState)
         assertEquals(Screen.SCORES, state.screen)
         assertNotNull(repository.lookupRequest).resume(SaveResult.CONFLICT)
         checking.check()
         state.openHistory()
+        state.openStandings()
         assertEquals(SaveState.CONFLICT, state.saveState)
         assertEquals(Screen.SCORES, state.screen)
     }
@@ -609,6 +699,10 @@ class ChronicleStateTest {
 
     private suspend fun prepareMatch() {
         loadRoster()
+        fillAndConfirmMatch()
+    }
+
+    private suspend fun fillAndConfirmMatch() {
         listOf("20100", "50000", "-1100", "31000").forEachIndexed { i, score ->
             state.select(i, repository.roster[i].id)
             state.fields[i].setTextAndPlaceCursorAtEnd(score)
@@ -636,6 +730,8 @@ class ChronicleStateTest {
         var pending: Continuation<SaveResult>? = null
         var pauseHistory = false
         val historyRequests = mutableListOf<Continuation<List<SavedMatch>>>()
+        val standingsRequests = mutableListOf<Continuation<LeagueStandingsSource>>()
+        var pauseStandings = false
         var pauseRule = false
         var ruleRequest: Continuation<MatchRule>? = null
         var pauseLookup = false
@@ -646,6 +742,11 @@ class ChronicleStateTest {
         override suspend fun history(leagueId: String): List<SavedMatch> {
             assertEquals(INITIAL_LEAGUE_ID, leagueId)
             return if (pauseHistory) suspendCoroutine { historyRequests += it } else historyMatches
+        }
+        override suspend fun standingsSource(leagueId: String): LeagueStandingsSource {
+            assertEquals(INITIAL_LEAGUE_ID, leagueId)
+            return if (pauseStandings) suspendCoroutine { standingsRequests += it }
+            else LeagueStandingsSource(roster.toList(), historyMatches)
         }
         override suspend fun writePlayer(id: String?, name: String): NameResult {
             if (name.isEmpty()) return NameResult.EMPTY

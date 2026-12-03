@@ -13,7 +13,7 @@ import androidx.compose.runtime.setValue
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.datetime.TimeZone
 
-internal enum class Screen { LOADING, LOAD_FAILED, PLAYERS, SCORES, HISTORY }
+internal enum class Screen { LOADING, LOAD_FAILED, PLAYERS, SCORES, HISTORY, STANDINGS }
 internal enum class SaveState { IDLE, WORKING, SAVED, FAILED, UNKNOWN, CHECKING, CONFLICT }
 
 internal data class ChronicleTaskDraft(
@@ -58,6 +58,8 @@ class ChronicleState internal constructor(
         private set
     internal var history by mutableStateOf<HistoryLoad>(HistoryLoad.Loading)
         private set
+    internal var standings by mutableStateOf<StandingsLoad>(StandingsLoad.Loading)
+        private set
     internal var selectedHistoryMatch by mutableStateOf<HistoryMatch?>(null)
         private set
     internal var historyListPosition = HistoryListPosition()
@@ -69,6 +71,7 @@ class ChronicleState internal constructor(
     internal var correctionSaved by mutableStateOf(false)
         private set
     private var historyRequest = 0
+    private var standingsRequest = 0
     private var loadingPlayers = false
     private var resumeRegistration = draft?.showRegistration == true
     private var confirming by mutableStateOf(false)
@@ -140,6 +143,38 @@ class ChronicleState internal constructor(
         if (screen == Screen.PLAYERS && !writingPlayer && players.size >= Seat.entries.size) {
             screen = Screen.SCORES
         }
+    }
+
+    val isShowingStandings: Boolean
+        get() = screen == Screen.STANDINGS
+
+    internal suspend fun openStandings() {
+        if (screen != Screen.SCORES || !canEdit) return
+        screen = Screen.STANDINGS
+        loadStandings()
+    }
+
+    internal suspend fun retryStandings() {
+        if (!isShowingStandings || standings != StandingsLoad.Failed) return
+        loadStandings()
+    }
+
+    private suspend fun loadStandings() {
+        val request = ++standingsRequest
+        standings = StandingsLoad.Loading
+        val result = try {
+            StandingsLoad.Ready(calculateLeagueStandings(repository.standingsSource(INITIAL_LEAGUE_ID)))
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            StandingsLoad.Failed
+        }
+        if (isShowingStandings && request == standingsRequest) standings = result
+    }
+
+    fun backFromStandings() {
+        if (!isShowingStandings) return
+        screen = Screen.SCORES
+        standings = StandingsLoad.Loading
     }
 
     val isShowingHistory: Boolean

@@ -61,6 +61,7 @@ fun App(state: ChronicleState, scope: CoroutineScope) {
                 Screen.PLAYERS -> PlayerRegistrationScreen(state, scope)
                 Screen.SCORES -> ScoreEntryScreen(state, scope)
                 Screen.HISTORY -> MatchHistoryScreen(state, scope)
+                Screen.STANDINGS -> LeagueStandingsScreen(state, scope)
             }
         }
     }
@@ -97,14 +98,19 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
         OutlinedButton(enabled = state.canEdit, onClick = state::showPlayers) {
             Text("選手を登録・変更")
         }
-        OutlinedButton(
-            enabled = state.canEdit,
-            onClick = {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(enabled = state.canEdit, onClick = {
                 focusManager.clearFocus()
                 scope.launch { state.openHistory() }
-            },
-        ) {
-            Text("半荘履歴")
+            }) {
+                Text("半荘履歴")
+            }
+            OutlinedButton(enabled = state.canEdit, onClick = {
+                focusManager.clearFocus()
+                scope.launch { state.openStandings() }
+            }) {
+                Text("リーグ順位")
+            }
         }
 
         ScoreFields(state.fields, state.seats, state.players, state.canEdit, visibleConfirmation, state::select)

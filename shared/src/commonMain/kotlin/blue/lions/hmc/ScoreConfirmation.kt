@@ -106,7 +106,7 @@ private fun formatScore(score: Long): String {
     return sign + grouped
 }
 
-private fun formatPoints(tenths: Long): String {
+internal fun formatPoints(tenths: Long): String {
     val sign = when {
         tenths > 0 -> "+"
         tenths < 0 -> "-"

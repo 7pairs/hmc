@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 HASEBA Junya (7pairs)
+// SPDX-License-Identifier: Apache-2.0
+// Source: https://github.com/7pairs/hmc
+
+package blue.lions.hmc
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun LeagueStandingsScreen(state: ChronicleState, scope: CoroutineScope) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = state::backFromStandings) { Text("戻る") }
+            Text(
+                "リーグ順位",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.semantics { heading() },
+            )
+        }
+        HorizontalDivider()
+        when (val load = state.standings) {
+            StandingsLoad.Loading -> Text("リーグ順位を読み込み中", Modifier.padding(16.dp))
+            StandingsLoad.Failed -> Column(
+                Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("リーグ順位を読み込めませんでした。", color = MaterialTheme.colorScheme.error)
+                OutlinedButton(onClick = { scope.launch { state.retryStandings() } }) {
+                    Text("読み込み直す")
+                }
+            }
+            is StandingsLoad.Ready -> StandingsTable(load.result)
+        }
+    }
+}
+
+@Composable
+private fun StandingsTable(result: LeagueStandings) {
+    LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        item {
+            Text(
+                "集計 ${result.matchCount}半荘",
+                modifier = Modifier.padding(vertical = 12.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (result.rows.isEmpty()) {
+            item { Text("リーグに登録された選手はいません") }
+        } else {
+            item {
+                StandingsRow {
+                    StandingCells("順位", "選手名", "出場数", "累計ポイント")
+                }
+            }
+            items(result.rows, key = { it.player.id }) { row ->
+                StandingsRow {
+                    StandingCells(
+                        "${row.place}位", row.player.name, row.appearances.toString(), formatPoints(row.pointsInTenths),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StandingsRow(content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+    HorizontalDivider()
+}
+
+@Composable
+private fun RowScope.StandingCells(place: String, name: String, appearances: String, points: String) {
+    Text(place, Modifier.width(42.dp))
+    Text(name, Modifier.weight(1f))
+    Text(appearances, Modifier.width(50.dp), textAlign = TextAlign.End)
+    Text(points, Modifier.width(100.dp), textAlign = TextAlign.End)
+}

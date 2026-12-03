@@ -171,6 +171,79 @@ internal class ChroniclePersistenceChecks(private val open: () -> ChronicleDatab
         }
     }
 
+    suspend fun standingsUseEachSavedRuleAndOnlyTheRequestedLeague() {
+        val roster = withDatabase { db, repository ->
+            val players = registerPlayers(repository)
+            val first = match("first", players).let { record ->
+                record.copy(seats = record.seats.mapIndexed { index, seat ->
+                    seat.copy(score = listOf(35000, 40000, 15000, 10000)[index])
+                })
+            }
+            assertEquals(SaveResult.SAVED, repository.save(first))
+            db.execute("INSERT INTO rules (id, name, calculation, first, second, third, fourth) VALUES ('new', 'New', '$M_LEAGUE_CALCULATION', 60, 0, -10, -30)")
+            db.execute("UPDATE leagues SET ruleId = 'new' WHERE id = '$INITIAL_LEAGUE_ID'")
+            val second = first.copy(
+                id = "second", savedAtMillis = first.savedAtMillis + 86_400_000L, ruleId = "new",
+                seats = first.seats.mapIndexed { index, seat ->
+                    seat.copy(score = listOf(30000, 45000, 15000, 10000)[index])
+                },
+            )
+            assertEquals(SaveResult.SAVED, repository.save(second))
+            val corrected = first.seats.mapIndexed { index, seat ->
+                seat.copy(score = listOf(45000, 30000, 15000, 10000)[index])
+            }
+            assertEquals(CorrectionResult.SAVED, repository.correct(MatchCorrection(first, corrected)))
+            assertEquals(NameResult.SAVED, repository.writePlayer(players.first().id, "A changed"))
+
+            val dao = db.chronicle()
+            db.execute("INSERT INTO leagues (id, name, ruleId) VALUES ('other', 'Other', 'new')")
+            dao.insertPlayer(PlayerEntity("guest", "Guest"))
+            val otherSeats = second.seats.map { if (it.seat == Seat.EAST) it.copy(playerId = "guest") else it }
+            otherSeats.forEach { dao.insertMember(LeagueMemberEntity("other", it.playerId)) }
+            dao.insertMatch(MatchEntity("other-match", second.savedAtMillis, "other", "new"))
+            dao.insertSeats(otherSeats.map { SeatEntity("other-match", it.seat.name, it.playerId, it.score) })
+            players
+        }
+
+        withDatabase { _, repository ->
+            val source = repository.standingsSource(INITIAL_LEAGUE_ID)
+            assertEquals(roster.map { it.id }, source.members.map { it.id })
+            assertEquals(setOf("first", "second"), source.matches.map { it.id }.toSet())
+            val standings = calculateLeagueStandings(source)
+            assertEquals(2, standings.matchCount)
+            assertEquals(listOf(850L, 650L, 0L, -500L, -1000L), standings.rows.map { it.pointsInTenths })
+            val east = standings.rows.single { it.player.id == roster.first().id }
+            assertEquals("A changed", east.player.name)
+            assertEquals(2, east.appearances)
+            assertEquals(650L, east.pointsInTenths)
+        }
+    }
+
+    suspend fun correctingASeatTransfersItsPointsAndAppearanceAfterReopening() {
+        val roster = withDatabase { _, repository ->
+            val players = registerPlayers(repository)
+            val first = match("first", players)
+            assertEquals(SaveResult.SAVED, repository.save(first))
+            val before = calculateLeagueStandings(repository.standingsSource(INITIAL_LEAGUE_ID))
+            assertEquals(1, before.rows.single { it.player.id == players[0].id }.appearances)
+            assertEquals(0, before.rows.single { it.player.id == players[4].id }.appearances)
+            val updated = first.seats.map { if (it.seat == Seat.EAST) it.copy(playerId = players[4].id) else it }
+            assertEquals(CorrectionResult.SAVED, repository.correct(MatchCorrection(first, updated)))
+            players
+        }
+
+        withDatabase { _, repository ->
+            val standings = calculateLeagueStandings(repository.standingsSource(INITIAL_LEAGUE_ID))
+            assertEquals(1, standings.matchCount)
+            val former = standings.rows.single { it.player.id == roster[0].id }
+            val replacement = standings.rows.single { it.player.id == roster[4].id }
+            assertEquals(0, former.appearances)
+            assertEquals(0L, former.pointsInTenths)
+            assertEquals(1, replacement.appearances)
+            assertEquals(-199L, replacement.pointsInTenths)
+        }
+    }
+
     suspend fun correctionRoundTripAndConcurrentUpdates() {
         val expected = withDatabase { db, repository ->
             val roster = registerPlayers(repository)

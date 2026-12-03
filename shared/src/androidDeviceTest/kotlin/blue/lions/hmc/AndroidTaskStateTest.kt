@@ -117,6 +117,7 @@ class AndroidTaskStateTest {
         override suspend fun currentRule() =
             MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30))
         override suspend fun history(leagueId: String) = emptyList<SavedMatch>()
+        override suspend fun standingsSource(leagueId: String) = error("unexpected standings read")
         override suspend fun correct(correction: MatchCorrection) = error("unexpected correction")
         override suspend fun reconcileCorrection(correction: MatchCorrection) = error("unexpected correction lookup")
 
