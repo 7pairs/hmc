@@ -54,7 +54,7 @@ internal fun MatchHistoryScreen(state: ChronicleState, scope: CoroutineScope) {
         ) {
             TextButton(
                 enabled = correction?.state !in setOf(CorrectionState.SAVING, CorrectionState.CHECKING, CorrectionState.RELOADING),
-                onClick = state::backFromHistory,
+                onClick = { scope.launch { state.back() } },
             ) { Text("戻る") }
             Text(
                 when {

@@ -5,6 +5,7 @@
 package blue.lions.hmc
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +21,10 @@ import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -36,7 +40,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -45,7 +51,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun App(state: ChronicleState, scope: CoroutineScope) {
-    LaunchedEffect(state) { scope.launch { state.loadPlayers() } }
+    LaunchedEffect(state) { scope.launch { state.loadLeagues() } }
     MaterialTheme {
         Surface(modifier = Modifier.fillMaxSize()) {
             when (state.screen) {
@@ -53,12 +59,16 @@ fun App(state: ChronicleState, scope: CoroutineScope) {
                     CircularProgressIndicator()
                 }
                 Screen.LOAD_FAILED -> Column(Modifier.safeDrawingPadding().padding(16.dp)) {
-                    Text("選手を読み込めませんでした。")
-                    Button(onClick = { scope.launch { state.loadPlayers() } }) {
+                    Text("リーグ一覧を読み込めませんでした。")
+                    Button(onClick = { scope.launch { state.loadLeagues() } }) {
                         Text("読み込み直す")
                     }
                 }
-                Screen.PLAYERS -> PlayerRegistrationScreen(state, scope)
+                Screen.LEAGUES -> LeagueListScreen(state, scope)
+                Screen.LEAGUE_NAME -> LeagueNameScreen(state, scope)
+                Screen.PLAYERS -> LeagueMembersScreen(state, scope)
+                Screen.PLAYER_NAME -> PlayerNameScreen(state, scope)
+                Screen.MEMBER_PICKER -> MemberPickerScreen(state, scope)
                 Screen.SCORES -> ScoreEntryScreen(state, scope)
                 Screen.HISTORY -> MatchHistoryScreen(state, scope)
                 Screen.STANDINGS -> LeagueStandingsScreen(state, scope)
@@ -89,53 +99,12 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
         modifier = Modifier.fillMaxSize()
             .safeDrawingPadding()
             .imePadding()
-            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        TextButton(onClick = { scope.launch { state.back() } }) { Text("戻る") }
         Text("半荘の素点", style = MaterialTheme.typography.headlineSmall)
-        Text("点単位で入力してください（例 35000、-1100）。")
-        OutlinedButton(enabled = state.canEdit, onClick = state::showPlayers) {
-            Text("選手を登録・変更")
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(enabled = state.canEdit, onClick = {
-                focusManager.clearFocus()
-                scope.launch { state.openHistory() }
-            }) {
-                Text("半荘履歴")
-            }
-            OutlinedButton(enabled = state.canEdit, onClick = {
-                focusManager.clearFocus()
-                scope.launch { state.openStandings() }
-            }) {
-                Text("リーグ順位")
-            }
-        }
-
-        ScoreFields(state.fields, state.seats, state.players, state.canEdit, visibleConfirmation, state::select)
-
-        Button(enabled = state.canEdit, onClick = {
-            focusManager.clearFocus()
-            scope.launch { state.confirm() }
-        }) {
-            Text("成績を確認")
-        }
-
-        ScoreResults(visibleConfirmation)
-        Button(enabled = state.canSave, onClick = {
-            focusManager.clearFocus()
-            scope.launch { state.save() }
-        }) {
-            Text("この半荘を保存")
-        }
         when (state.saveState) {
-            SaveState.IDLE -> Unit
-            SaveState.WORKING -> Text("保存中")
-            SaveState.SAVED -> if (state.seats.all { it == null } && state.fields.all { it.text.isEmpty() }) {
-                Text("保存しました")
-            }
-            SaveState.FAILED -> Text("保存できませんでした。もう一度お試しください。")
             SaveState.UNKNOWN -> {
                 Text("保存結果を確認できませんでした。")
                 OutlinedButton(onClick = { scope.launch { state.reconcile() } }) {
@@ -143,11 +112,51 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
                 }
             }
             SaveState.CHECKING -> Text("保存結果を確認中")
-            SaveState.CONFLICT -> Text(
-                "同じ半荘IDに別の内容が保存されています。",
-                color = MaterialTheme.colorScheme.error,
-            )
+            else -> Unit
         }
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(checkNotNull(state.activeLeague).name)
+            Text("点単位で入力してください（例 35000、-1100）。")
+
+            ScoreFields(state.fields, state.seats, state.players, state.canEdit, visibleConfirmation, state::select)
+
+            Button(enabled = state.canEdit, onClick = {
+                focusManager.clearFocus()
+                scope.launch { state.confirm() }
+            }) {
+                Text("成績を確認")
+            }
+
+            ScoreResults(visibleConfirmation)
+            Button(enabled = state.canSave, onClick = {
+                focusManager.clearFocus()
+                scope.launch { state.save() }
+            }) {
+                Text("この半荘を保存")
+            }
+            when (state.saveState) {
+                SaveState.WORKING -> Text("保存中")
+                SaveState.FAILED -> Text("保存できませんでした。もう一度お試しください。")
+                SaveState.CONFLICT -> Text(
+                    "同じ半荘IDに別の内容が保存されています。",
+                    color = MaterialTheme.colorScheme.error,
+                )
+                else -> Unit
+            }
+        }
+    }
+    if (state.showScoreDiscard) {
+        AlertDialog(
+            onDismissRequest = state::keepScore,
+            title = { Text("入力を破棄しますか？") },
+            confirmButton = {
+                TextButton(onClick = { scope.launch { state.discardScore() } }) { Text("破棄する") }
+            },
+            dismissButton = { TextButton(onClick = state::keepScore) { Text("入力を続ける") } },
+        )
     }
 }
 
@@ -251,47 +260,49 @@ private fun PlayerSelector(
 }
 
 @Composable
-private fun PlayerRegistrationScreen(state: ChronicleState, scope: CoroutineScope) {
-    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
-    var name by rememberSaveable { mutableStateOf("") }
-    val focusManager = LocalFocusManager.current
-    val nameResult = state.nameResult
-    val saveVersion = state.playerSaveVersion
-    LaunchedEffect(saveVersion) {
-        // Keep success available so a recreated form can also clear its restored input.
-        if (state.playerSaveVersion == saveVersion && state.nameResult == NameResult.SAVED) {
-            editingId = null
-            name = ""
+private fun LeagueMembersScreen(state: ChronicleState, scope: CoroutineScope) {
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        TextButton(enabled = !state.writingPlayer, onClick = { scope.launch { state.back() } }) { Text("戻る") }
+        Text("所属選手", style = MaterialTheme.typography.headlineSmall)
+        Text(checkNotNull(state.activeLeague).name)
+        if (state.rosterReadFailed) {
+            Text("所属選手を読み込めませんでした。")
+            OutlinedButton(enabled = !state.writingPlayer, onClick = { scope.launch { state.retryRoster() } }) {
+                Text("読み込み直す")
+            }
+            return@Column
         }
+        if (state.players.isEmpty()) Text("所属選手がいません。")
+        state.players.forEach { player ->
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { state.openPlayerName(player) }) {
+                Text(player.name, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        Button(onClick = { scope.launch { state.openMemberPicker() } }) { Text("登録済みの選手を追加") }
+        OutlinedButton(onClick = { state.openPlayerName(null) }) { Text("新しい選手を登録") }
     }
-    val nameError = when (nameResult) {
+}
+
+@Composable
+private fun PlayerNameScreen(state: ChronicleState, scope: CoroutineScope) {
+    val editing = state.editingPlayer
+    var name by rememberSaveable { mutableStateOf(editing?.name.orEmpty()) }
+    val error = when (state.nameResult) {
         NameResult.EMPTY -> "表示名を入力してください。"
         NameResult.DUPLICATE -> "その表示名は登録済みです。"
         NameResult.FAILED -> "表示名を保存できませんでした。もう一度お試しください。"
         else -> null
     }
-
     Column(
-        modifier = Modifier.fillMaxSize()
-            .safeDrawingPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("選手登録", style = MaterialTheme.typography.headlineSmall)
-        state.players.forEach { player ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(player.name, modifier = Modifier.weight(1f))
-                OutlinedButton(enabled = !state.writingPlayer, onClick = {
-                    editingId = player.id
-                    name = player.name
-                    state.clearNameResult()
-                }) {
-                    Text("名前を変更")
-                }
-            }
-        }
+        TextButton(enabled = !state.writingPlayer, onClick = { scope.launch { state.back() } }) { Text("戻る") }
+        Text(if (editing == null) "新しい選手を登録" else "選手名を変更", style = MaterialTheme.typography.headlineSmall)
+        Text(checkNotNull(state.activeLeague).name)
         OutlinedTextField(
             value = name,
             onValueChange = {
@@ -299,33 +310,118 @@ private fun PlayerRegistrationScreen(state: ChronicleState, scope: CoroutineScop
                 state.clearNameResult()
             },
             label = { Text("表示名") },
-            supportingText = if (nameError == null) null else { { Text(nameError) } },
-            isError = nameError != null,
+            supportingText = if (error == null) null else { { Text(error) } },
+            isError = error != null,
             enabled = !state.writingPlayer,
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(enabled = !state.writingPlayer, onClick = {
-                val playerId = editingId
-                val displayName = name
-                focusManager.clearFocus()
-                scope.launch { state.writePlayer(playerId, displayName) }
-            }) {
-                Text(if (editingId == null) "登録する" else "変更を保存")
-            }
-            if (editingId != null) {
-                OutlinedButton(enabled = !state.writingPlayer, onClick = {
-                    editingId = null
-                    name = ""
-                    state.clearNameResult()
-                }) {
-                    Text("キャンセル")
+        Text(if (editing == null) "登録した選手をこのリーグに追加します。" else "この選手が所属するすべてのリーグに変更を反映します。")
+        Button(enabled = !state.writingPlayer, onClick = { scope.launch { state.writePlayer(name) } }) {
+            Text(if (editing == null) "登録して追加" else "変更する")
+        }
+    }
+}
+
+@Composable
+private fun LeagueListScreen(state: ChronicleState, scope: CoroutineScope) {
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("リーグ一覧", style = MaterialTheme.typography.headlineSmall)
+        state.leagues.forEach { league ->
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { scope.launch { state.openLeague(league.id) } },
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(league.name)
+                    Text("所属 ${league.memberCount}人・${league.matchCount}半荘")
                 }
             }
         }
-        Button(enabled = state.players.size >= Seat.entries.size && !state.writingPlayer, onClick = state::showScores) {
-            Text("素点入力へ")
+        Button(onClick = { state.openLeagueName(create = true) }) { Text("リーグを作成") }
+    }
+}
+
+@Composable
+private fun LeagueNameScreen(state: ChronicleState, scope: CoroutineScope) {
+    var name by rememberSaveable { mutableStateOf(if (state.creatingLeague) "" else checkNotNull(state.activeLeague).name) }
+    val error = when (state.nameResult) {
+        NameResult.EMPTY -> "リーグ名を入力してください。"
+        NameResult.DUPLICATE -> "このリーグ名はすでに使われています。"
+        NameResult.FAILED -> "リーグ名を保存できませんでした。もう一度お試しください。"
+        else -> null
+    }
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        TextButton(enabled = !state.writingPlayer, onClick = { scope.launch { state.back() } }) { Text("戻る") }
+        Text(if (state.creatingLeague) "リーグを作成" else "リーグ名を変更", style = MaterialTheme.typography.headlineSmall)
+        OutlinedTextField(
+            value = name,
+            onValueChange = {
+                name = it
+                state.clearNameResult()
+            },
+            label = { Text("リーグ名") },
+            isError = error != null,
+            supportingText = if (error == null) null else { { Text(error) } },
+            singleLine = true,
+            enabled = !state.writingPlayer,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(enabled = !state.writingPlayer, onClick = { scope.launch { state.writeLeague(name) } }) {
+            Text(if (state.creatingLeague) "作成する" else "変更する")
+        }
+    }
+}
+
+@Composable
+private fun MemberPickerScreen(state: ChronicleState, scope: CoroutineScope) {
+    var selected by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        TextButton(enabled = !state.writingPlayer, onClick = { scope.launch { state.back() } }) { Text("戻る") }
+        Text("登録済みの選手を追加", style = MaterialTheme.typography.headlineSmall)
+        Text(checkNotNull(state.activeLeague).name)
+        val choices = state.availablePlayers
+        when {
+            state.memberLoadFailed -> {
+                Text("選手を読み込めませんでした。")
+                OutlinedButton(onClick = { scope.launch { state.loadMemberOptions() } }) { Text("読み込み直す") }
+            }
+            choices == null -> CircularProgressIndicator()
+            choices.isEmpty() -> Text("追加できる登録済みの選手がいません。")
+            else -> {
+                choices.forEach { player ->
+                    val checked = player.id in selected
+                    Row(
+                        modifier = Modifier.fillMaxWidth().toggleable(
+                            value = checked,
+                            enabled = !state.writingPlayer,
+                            role = Role.Checkbox,
+                            onValueChange = { add ->
+                                selected = ArrayList(if (add) selected + player.id else selected - player.id)
+                            },
+                        ).padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = null)
+                        Text(player.name)
+                    }
+                }
+                if (state.memberSaveFailed) Text("選手を追加できませんでした。もう一度お試しください。")
+                Button(
+                    enabled = !state.writingPlayer && selected.isNotEmpty(),
+                    onClick = { scope.launch { state.addMembers(selected.toSet()) } },
+                ) { Text("選んだ選手を追加") }
+            }
         }
     }
 }

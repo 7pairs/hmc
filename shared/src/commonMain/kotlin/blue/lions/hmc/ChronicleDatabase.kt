@@ -84,6 +84,7 @@ internal data class SeatEntity(val matchId: String, val seat: String, val player
 
 internal data class MatchHistoryRow(
     val matchId: String,
+    val leagueId: String,
     val savedAtMillis: Long,
     @Embedded val rule: RuleEntity,
     val seat: String,
@@ -94,6 +95,25 @@ internal data class MatchHistoryRow(
 
 @Dao
 internal interface ChronicleDao {
+    @Query(
+        """
+        SELECT leagues.id, leagues.name,
+            (SELECT count(*) FROM league_members WHERE leagueId = leagues.id) AS memberCount,
+            (SELECT count(*) FROM matches WHERE leagueId = leagues.id) AS matchCount
+        FROM leagues ORDER BY leagues.rowid
+        """,
+    )
+    suspend fun leagues(): List<LeagueSummary>
+
+    @Query("SELECT id FROM leagues WHERE name = :name AND id != :id LIMIT 1")
+    suspend fun otherLeagueWithName(id: String, name: String): String?
+
+    @Insert
+    suspend fun insertLeague(league: LeagueEntity)
+
+    @Query("UPDATE leagues SET name = :name WHERE id = :id")
+    suspend fun renameLeague(id: String, name: String): Int
+
     @Query("SELECT * FROM players ORDER BY rowid")
     suspend fun players(): List<PlayerEntity>
 
@@ -124,7 +144,7 @@ internal interface ChronicleDao {
 
     @Query(
         """
-        SELECT matches.id AS matchId, matches.savedAtMillis, rules.*,
+        SELECT matches.id AS matchId, matches.leagueId, matches.savedAtMillis, rules.*,
                match_seats.seat, match_seats.playerId, players.name AS playerName, match_seats.score
         FROM matches
         JOIN rules ON rules.id = matches.ruleId

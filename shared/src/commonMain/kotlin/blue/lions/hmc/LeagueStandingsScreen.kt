@@ -38,14 +38,34 @@ internal fun LeagueStandingsScreen(state: ChronicleState, scope: CoroutineScope)
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = state::backFromStandings) { Text("戻る") }
+            TextButton(onClick = { scope.launch { state.back() } }) { Text("戻る") }
             Text(
-                "リーグ順位",
+                checkNotNull(state.activeLeague).name,
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.semantics { heading() },
             )
         }
         HorizontalDivider()
+        Column(
+            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("リーグ順位", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(enabled = state.canAddMatch, onClick = state::showScores) { Text("半荘を追加") }
+                OutlinedButton(onClick = { scope.launch { state.openHistory() } }) { Text("半荘履歴") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(enabled = state.standings is StandingsLoad.Ready, onClick = state::showPlayers) {
+                    Text("所属選手")
+                }
+                TextButton(onClick = { state.openLeagueName(create = false) }) { Text("リーグ名を変更") }
+            }
+            if (state.standings is StandingsLoad.Ready && !state.canAddMatch) {
+                Text("「所属選手」から選手を追加し、4人そろうと半荘を追加できます。")
+            }
+            if (state.saveState == SaveState.SAVED) Text("保存しました")
+        }
         when (val load = state.standings) {
             StandingsLoad.Loading -> Text("リーグ順位を読み込み中", Modifier.padding(16.dp))
             StandingsLoad.Failed -> Column(

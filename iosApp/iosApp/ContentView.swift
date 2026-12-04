@@ -9,11 +9,43 @@ import Shared
 struct ComposeView: UIViewControllerRepresentable {
     let owner: IosEntryOwner
 
+    func makeCoordinator() -> BackGesture {
+        BackGesture(owner: owner)
+    }
+
     func makeUIViewController(context: Context) -> UIViewController {
-        owner.makeViewController()
+        let controller = owner.makeViewController()
+        let gesture = UIScreenEdgePanGestureRecognizer(
+            target: context.coordinator, action: #selector(BackGesture.handle(_:))
+        )
+        gesture.edges = .left
+        gesture.delegate = context.coordinator
+        controller.view.addGestureRecognizer(gesture)
+        return controller
     }
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+
+    final class BackGesture: NSObject, UIGestureRecognizerDelegate {
+        private let owner: IosEntryOwner
+        private var editorToken: Int32 = 0
+
+        init(owner: IosEntryOwner) {
+            self.owner = owner
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            editorToken = owner.matchEditorToken
+            return editorToken != 0
+        }
+
+        @objc func handle(_ gesture: UIScreenEdgePanGestureRecognizer) {
+            if gesture.state == .ended {
+                owner.requestBack(token: editorToken)
+                editorToken = 0
+            }
+        }
+    }
 }
 
 final class EntryOwner: ObservableObject {

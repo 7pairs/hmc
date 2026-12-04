@@ -7,12 +7,17 @@ package blue.lions.hmc
 import androidx.compose.ui.window.ComposeUIViewController
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 class IosEntryOwner(container: AppContainer) {
     private val state = container.createState()
     private val scope = MainScope()
 
     fun makeViewController() = ComposeUIViewController { App(state, scope) }
+
+    val matchEditorToken: Int get() = state.matchEditorToken
+
+    fun requestBack(token: Int) { scope.launch { state.backFromMatchEditor(token) } }
 
     fun close() { scope.cancel() }
 }

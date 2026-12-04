@@ -64,11 +64,15 @@ internal class HistoryScreenCheck(private val repository: ChronicleRepository) {
 
     fun prepare(scope: CoroutineScope) {
         scope.launch {
-            state.loadPlayers()
+            state.loadLeagues()
+            state.openLeague(INITIAL_LEAGUE_ID)
+            state.showPlayers()
             for (name in listOf("A", "B", "C", "D")) {
-                state.writePlayer(null, name)
+                state.openPlayerName(null)
+                state.writePlayer(name)
                 check(state.nameResult == NameResult.SAVED)
             }
+            state.back()
             state.showScores()
             for ((index, score) in listOf("20100", "50000", "-1100", "31000").withIndex()) {
                 state.select(index, state.players[index].id)
@@ -92,6 +96,8 @@ internal class HistoryScreenCheck(private val repository: ChronicleRepository) {
                 )
                 check(repository.save(record) == SaveResult.SAVED)
                 uncertainCorrectionId = record.id
+                state.back()
+                state.discardScore()
                 state.openHistory()
             } finally {
                 preparingCorrection = false
@@ -114,6 +120,8 @@ internal class HistoryScreenCheck(private val repository: ChronicleRepository) {
                             scope.launch {
                                 if (preparingCorrection || state.screen != Screen.SCORES || !state.canEdit) return@launch
                                 failNextRead = true
+                                state.back()
+                                state.discardScore()
                                 state.openHistory()
                             }
                         }) { Text("履歴の読み込み失敗を再現する") }

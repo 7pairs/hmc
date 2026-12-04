@@ -9,6 +9,7 @@ internal const val INITIAL_RULE_ID = "m-league-v1"
 internal const val M_LEAGUE_CALCULATION = "m-league-v1"
 
 internal data class Player(val id: String, val name: String)
+internal data class LeagueSummary(val id: String, val name: String, val memberCount: Int, val matchCount: Int)
 internal data class MatchRule(val id: String, val calculation: String, val points: PlacementPoints)
 internal enum class Seat { EAST, SOUTH, WEST, NORTH }
 internal data class SeatScore(val seat: Seat, val playerId: String, val score: Int)
@@ -26,6 +27,7 @@ internal data class SavedMatch(
     val savedAtMillis: Long,
     val rule: MatchRule,
     val seats: List<SavedMatchSeat>,
+    val leagueId: String = INITIAL_LEAGUE_ID,
 )
 internal data class LeagueStandingsSource(val members: List<Player>, val matches: List<SavedMatch>)
 
@@ -36,8 +38,12 @@ internal data class MatchCorrection(val original: MatchRecord, val seats: List<S
 
 internal interface ChronicleRepository {
     suspend fun players(): List<Player>
-    suspend fun writePlayer(id: String?, name: String): NameResult
-    suspend fun currentRule(): MatchRule
+    suspend fun leagues(): List<LeagueSummary>
+    suspend fun writeLeague(id: String, name: String, create: Boolean): NameResult
+    suspend fun leaguePlayers(leagueId: String): List<Player>
+    suspend fun addMembers(leagueId: String, playerIds: Set<String>): Boolean
+    suspend fun writePlayer(id: String?, name: String, leagueId: String = INITIAL_LEAGUE_ID): NameResult
+    suspend fun currentRule(leagueId: String = INITIAL_LEAGUE_ID): MatchRule
     suspend fun history(leagueId: String): List<SavedMatch>
     suspend fun standingsSource(leagueId: String): LeagueStandingsSource
     suspend fun save(record: MatchRecord): SaveResult

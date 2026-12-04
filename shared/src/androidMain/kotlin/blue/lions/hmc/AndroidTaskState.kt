@@ -28,7 +28,8 @@ fun ChronicleState.saveAndroidTaskState(): Bundle {
         putBooleanArray("editedPlayers", draft.editedPlayers.toBooleanArray())
         putBundle("pending", draft.pending?.toBundle())
         putString("saveState", draft.saveState.name)
-        putBoolean("showRegistration", draft.showRegistration)
+        putString("leagueId", draft.leagueId)
+        draft.showingScores?.let { putBoolean("showingScores", it) }
     }
 }
 
@@ -44,7 +45,8 @@ internal fun Bundle.toChronicleTaskDraft(): ChronicleTaskDraft {
         editedPlayers = checkNotNull(getBooleanArray("editedPlayers")).toList(),
         pending = getBundle("pending")?.toMatch(),
         saveState = SaveState.valueOf(checkNotNull(getString("saveState"))),
-        showRegistration = getBoolean("showRegistration"),
+        leagueId = getString("leagueId"),
+        showingScores = if (containsKey("showingScores")) getBoolean("showingScores") else null,
     )
 }
 

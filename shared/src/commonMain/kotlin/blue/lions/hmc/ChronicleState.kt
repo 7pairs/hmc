@@ -7,13 +7,12 @@ package blue.lions.hmc
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.datetime.TimeZone
 
-internal enum class Screen { LOADING, LOAD_FAILED, PLAYERS, SCORES, HISTORY, STANDINGS }
+internal enum class Screen { LOADING, LOAD_FAILED, LEAGUES, LEAGUE_NAME, PLAYERS, PLAYER_NAME, MEMBER_PICKER, SCORES, HISTORY, STANDINGS }
 internal enum class SaveState { IDLE, WORKING, SAVED, FAILED, UNKNOWN, CHECKING, CONFLICT }
 
 internal data class ChronicleTaskDraft(
@@ -26,7 +25,8 @@ internal data class ChronicleTaskDraft(
     val editedPlayers: List<Boolean>,
     val pending: MatchRecord?,
     val saveState: SaveState,
-    val showRegistration: Boolean,
+    val leagueId: String?,
+    val showingScores: Boolean?,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -52,7 +52,7 @@ class ChronicleState internal constructor(
         private set
     internal var nameResult by mutableStateOf<NameResult?>(null)
         private set
-    internal var playerSaveVersion by mutableIntStateOf(0)
+    internal var editingPlayer by mutableStateOf<Player?>(null)
         private set
     internal var writingPlayer by mutableStateOf(false)
         private set
@@ -72,8 +72,26 @@ class ChronicleState internal constructor(
         private set
     private var historyRequest = 0
     private var standingsRequest = 0
-    private var loadingPlayers = false
-    private var resumeRegistration = draft?.showRegistration == true
+    private var memberRequest = 0
+    private var matchEditorSequence = 0
+    private var loadingLeagues = false
+    private var restoring = draft
+    internal var leagues by mutableStateOf(emptyList<LeagueSummary>())
+        private set
+    internal var activeLeague by mutableStateOf<LeagueSummary?>(null)
+        private set
+    internal var creatingLeague by mutableStateOf(false)
+        private set
+    internal var availablePlayers by mutableStateOf<List<Player>?>(null)
+        private set
+    internal var memberLoadFailed by mutableStateOf(false)
+        private set
+    internal var memberSaveFailed by mutableStateOf(false)
+        private set
+    internal var rosterReadFailed by mutableStateOf(false)
+        private set
+    internal var showScoreDiscard by mutableStateOf(false)
+        private set
     private var confirming by mutableStateOf(false)
     private var confirmation by mutableStateOf(draft?.confirmation ?: ScoreConfirmation())
     private var confirmedTexts by mutableStateOf(draft?.confirmedTexts ?: emptyList())
@@ -92,11 +110,12 @@ class ChronicleState internal constructor(
         editedPlayers = editedPlayers,
         pending = pending,
         saveState = saveState,
-        showRegistration = screen == Screen.PLAYERS || resumeRegistration,
+        leagueId = restoring?.leagueId ?: activeLeague?.id,
+        showingScores = if (restoring != null) restoring?.showingScores else screen == Screen.SCORES,
     )
 
     internal val canEdit: Boolean
-        get() = !confirming && when (saveState) {
+        get() = !confirming && !showScoreDiscard && when (saveState) {
             SaveState.IDLE, SaveState.SAVED, SaveState.FAILED -> true
             else -> false
         }
@@ -116,43 +135,215 @@ class ChronicleState internal constructor(
                 field.undoState.canUndo || field.undoState.canRedo || field.text.toString() != confirmedTexts[index]
             }
 
-    internal suspend fun loadPlayers() {
-        if (loadingPlayers || screen !in setOf(Screen.LOADING, Screen.LOAD_FAILED)) return
-        loadingPlayers = true
+    internal suspend fun loadLeagues() {
+        if (loadingLeagues || screen !in setOf(Screen.LOADING, Screen.LOAD_FAILED, Screen.LEAGUES)) return
+        loadingLeagues = true
         screen = Screen.LOADING
+        var restoredStandings = false
         try {
-            players = repository.players()
-            screen = if (resumeRegistration || players.size < Seat.entries.size) Screen.PLAYERS else Screen.SCORES
-            resumeRegistration = false
+            val loaded = repository.leagues()
+            leagues = loaded
+            val draft = restoring
+            val restoreScores = draft?.showingScores ?: (draft != null && (
+                draft.pending != null || draft.seats.any { it != null } || draft.fields.any { it.text.isNotEmpty() }
+            ))
+            val leagueId = if (draft?.showingScores == null && restoreScores) {
+                draft?.pending?.leagueId ?: INITIAL_LEAGUE_ID
+            } else {
+                draft?.leagueId
+            }
+            val pendingLeagueId = draft?.pending?.leagueId
+            val league = loaded.firstOrNull { it.id == leagueId }
+                ?.takeIf { pendingLeagueId == null || pendingLeagueId == it.id }
+            if (restoreScores && league != null) {
+                players = repository.leaguePlayers(league.id)
+                activeLeague = league
+                matchEditorSequence++
+                screen = Screen.SCORES
+            } else if (league != null) {
+                resetScore()
+                activeLeague = league
+                screen = Screen.STANDINGS
+                restoredStandings = true
+            } else {
+                resetScore()
+                activeLeague = null
+                screen = Screen.LEAGUES
+            }
+            restoring = null
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             screen = Screen.LOAD_FAILED
         } finally {
-            loadingPlayers = false
+            loadingLeagues = false
+        }
+        if (restoredStandings) loadStandings()
+    }
+
+    internal suspend fun openLeague(leagueId: String) {
+        if (screen != Screen.LEAGUES) return
+        val league = leagues.firstOrNull { it.id == leagueId } ?: return
+        resetScore()
+        activeLeague = league
+        players = emptyList()
+        screen = Screen.STANDINGS
+        loadStandings()
+    }
+
+    internal fun openLeagueName(create: Boolean) {
+        val source = if (create) Screen.LEAGUES else Screen.STANDINGS
+        if (screen != source) return
+        creatingLeague = create
+        nameResult = null
+        screen = Screen.LEAGUE_NAME
+    }
+
+    internal suspend fun writeLeague(name: String) {
+        if (screen != Screen.LEAGUE_NAME || writingPlayer) return
+        val id = if (creatingLeague) newId() else checkNotNull(activeLeague).id
+        writingPlayer = true
+        try {
+            nameResult = repository.writeLeague(id, name, creatingLeague)
+            if (nameResult == NameResult.SAVED) {
+                activeLeague = activeLeague?.copy(name = name.trim())
+                    ?: LeagueSummary(id, name.trim(), 0, 0)
+                screen = Screen.STANDINGS
+                loadStandings()
+            }
+        } finally {
+            writingPlayer = false
         }
     }
 
     internal fun showPlayers() {
-        if (screen == Screen.SCORES && canEdit) {
+        if (screen == Screen.STANDINGS && standings is StandingsLoad.Ready) {
             nameResult = null
+            rosterReadFailed = false
             screen = Screen.PLAYERS
         }
     }
 
+    internal fun openPlayerName(player: Player?) {
+        if (screen != Screen.PLAYERS || writingPlayer || (player != null && player !in players)) return
+        editingPlayer = player
+        nameResult = null
+        screen = Screen.PLAYER_NAME
+    }
+
     internal fun showScores() {
-        if (screen == Screen.PLAYERS && !writingPlayer && players.size >= Seat.entries.size) {
+        if (screen == Screen.STANDINGS && canAddMatch) {
+            resetScore()
+            matchEditorSequence++
             screen = Screen.SCORES
         }
     }
 
-    val isShowingStandings: Boolean
-        get() = screen == Screen.STANDINGS
+    internal val canAddMatch: Boolean
+        get() = standings is StandingsLoad.Ready && players.size >= Seat.entries.size
 
-    internal suspend fun openStandings() {
-        if (screen != Screen.SCORES || !canEdit) return
+    internal suspend fun openMemberPicker() {
+        if (screen != Screen.PLAYERS || writingPlayer) return
+        availablePlayers = null
+        memberLoadFailed = false
+        memberSaveFailed = false
+        screen = Screen.MEMBER_PICKER
+        loadMemberOptions()
+    }
+
+    internal suspend fun loadMemberOptions() {
+        if (screen != Screen.MEMBER_PICKER) return
+        val leagueId = checkNotNull(activeLeague).id
+        val request = ++memberRequest
+        memberLoadFailed = false
+        try {
+            val options = repository.players().filter { candidate -> players.none { it.id == candidate.id } }
+            if (screen == Screen.MEMBER_PICKER && activeLeague?.id == leagueId && request == memberRequest) {
+                availablePlayers = options
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (screen == Screen.MEMBER_PICKER && activeLeague?.id == leagueId && request == memberRequest) {
+                memberLoadFailed = true
+            }
+        }
+    }
+
+    internal suspend fun addMembers(ids: Set<String>) {
+        if (screen != Screen.MEMBER_PICKER || writingPlayer || ids.isEmpty()) return
+        val leagueId = checkNotNull(activeLeague).id
+        writingPlayer = true
+        try {
+            memberSaveFailed = !repository.addMembers(leagueId, ids)
+            if (!memberSaveFailed) {
+                readRoster(leagueId)
+                screen = Screen.PLAYERS
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            memberSaveFailed = true
+        } finally {
+            writingPlayer = false
+        }
+    }
+
+    val canUseSystemBack: Boolean
+        get() = screen in setOf(Screen.STANDINGS, Screen.LEAGUE_NAME, Screen.PLAYERS, Screen.PLAYER_NAME, Screen.MEMBER_PICKER, Screen.SCORES, Screen.HISTORY)
+
+    internal val matchEditorToken: Int
+        get() = if (screen == Screen.SCORES || correction != null) matchEditorSequence else 0
+
+    internal suspend fun backFromMatchEditor(token: Int) {
+        if (token != 0 && token == matchEditorToken) back()
+    }
+
+    suspend fun back() {
+        if (writingPlayer) return
+        when (screen) {
+            Screen.STANDINGS -> {
+                activeLeague = null
+                standingsRequest++
+                screen = Screen.LEAGUES
+                loadLeagues()
+            }
+            Screen.LEAGUE_NAME -> if (creatingLeague) {
+                screen = Screen.LEAGUES
+                loadLeagues()
+            } else {
+                returnToStandings()
+            }
+            Screen.PLAYERS -> returnToStandings()
+            Screen.MEMBER_PICKER, Screen.PLAYER_NAME -> screen = Screen.PLAYERS
+            Screen.HISTORY -> backFromHistory()
+            Screen.SCORES -> {
+                if (showScoreDiscard) return
+                if (!canEdit && saveState != SaveState.CONFLICT) return
+                if (seats.any { it != null } || fields.any { it.text.isNotEmpty() } || saveState == SaveState.CONFLICT) {
+                    showScoreDiscard = true
+                } else {
+                    returnToStandings()
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    internal fun keepScore() {
+        showScoreDiscard = false
+    }
+
+    internal suspend fun discardScore() {
+        if (!showScoreDiscard) return
+        resetScore()
+        returnToStandings()
+    }
+
+    private suspend fun returnToStandings() {
         screen = Screen.STANDINGS
         loadStandings()
     }
+
+    val isShowingStandings: Boolean
+        get() = screen == Screen.STANDINGS
 
     internal suspend fun retryStandings() {
         if (!isShowingStandings || standings != StandingsLoad.Failed) return
@@ -160,28 +351,27 @@ class ChronicleState internal constructor(
     }
 
     private suspend fun loadStandings() {
+        val leagueId = checkNotNull(activeLeague).id
         val request = ++standingsRequest
         standings = StandingsLoad.Loading
         val result = try {
-            StandingsLoad.Ready(calculateLeagueStandings(repository.standingsSource(INITIAL_LEAGUE_ID)))
+            val source = repository.standingsSource(leagueId)
+            if (isShowingStandings && request == standingsRequest && activeLeague?.id == leagueId) {
+                players = source.members
+            }
+            StandingsLoad.Ready(calculateLeagueStandings(source))
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             StandingsLoad.Failed
         }
-        if (isShowingStandings && request == standingsRequest) standings = result
-    }
-
-    fun backFromStandings() {
-        if (!isShowingStandings) return
-        screen = Screen.SCORES
-        standings = StandingsLoad.Loading
+        if (isShowingStandings && request == standingsRequest && activeLeague?.id == leagueId) standings = result
     }
 
     val isShowingHistory: Boolean
         get() = screen == Screen.HISTORY
 
     internal suspend fun openHistory() {
-        if (screen != Screen.SCORES || !canEdit) return
+        if (!isShowingStandings) return
         screen = Screen.HISTORY
         loadHistory()
     }
@@ -192,22 +382,26 @@ class ChronicleState internal constructor(
     }
 
     private suspend fun loadHistory() {
+        val leagueId = checkNotNull(activeLeague).id
         val request = ++historyRequest
         history = HistoryLoad.Loading
         val result = try {
-            readHistory()
+            val members = repository.leaguePlayers(leagueId)
+            val loaded = readHistory(leagueId)
+            if (isShowingHistory && request == historyRequest && activeLeague?.id == leagueId) players = members
+            loaded
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             HistoryLoad.Failed
         }
-        if (isShowingHistory && request == historyRequest) {
+        if (isShowingHistory && request == historyRequest && activeLeague?.id == leagueId) {
             history = result
         }
     }
 
-    private suspend fun readHistory(): HistoryLoad.Ready {
+    private suspend fun readHistory(leagueId: String): HistoryLoad.Ready {
         val timeZone = historyTimeZone()
-        return HistoryLoad.Ready(buildMatchHistory(repository.history(INITIAL_LEAGUE_ID), timeZone))
+        return HistoryLoad.Ready(buildMatchHistory(repository.history(leagueId), timeZone))
     }
 
     internal fun openHistoryMatch(id: String, position: HistoryListPosition) {
@@ -228,6 +422,7 @@ class ChronicleState internal constructor(
         val match = selectedHistoryMatch ?: return
         if (correction != null) return
         correctionSaved = false
+        matchEditorSequence++
         correction = MatchCorrectionState(match.saved, players)
     }
 
@@ -277,7 +472,7 @@ class ChronicleState internal constructor(
         val id = checkNotNull(selectedHistoryMatch).id
         editor.state = CorrectionState.RELOADING
         val ready = try {
-            readHistory()
+            readHistory(checkNotNull(activeLeague).id)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             editor.state = CorrectionState.RELOAD_FAILED
@@ -296,7 +491,7 @@ class ChronicleState internal constructor(
         if (correction?.showDiscard == true) correction = null
     }
 
-    fun backFromHistory() {
+    internal suspend fun backFromHistory() {
         if (!isShowingHistory) return
         val editor = correction
         if (editor != null) {
@@ -311,33 +506,49 @@ class ChronicleState internal constructor(
             correctionSaved = false
             selectedHistoryMatch = null
         } else {
-            screen = Screen.SCORES
             history = HistoryLoad.Loading
             historyListPosition = HistoryListPosition()
             historyReturnMatchId = null
+            returnToStandings()
         }
     }
 
-    internal suspend fun writePlayer(id: String?, name: String) {
-        if (screen != Screen.PLAYERS || writingPlayer) return
+    internal suspend fun writePlayer(name: String) {
+        if (screen != Screen.PLAYER_NAME || writingPlayer) return
         writingPlayer = true
+        val leagueId = checkNotNull(activeLeague).id
         try {
-            val result = repository.writePlayer(id, name.trim())
-            if (result == NameResult.SAVED) {
-                try {
-                    players = repository.players()
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                    screen = Screen.LOAD_FAILED
-                }
-                playerSaveVersion++
+            nameResult = repository.writePlayer(editingPlayer?.id, name.trim(), leagueId)
+            if (nameResult == NameResult.SAVED) {
+                readRoster(leagueId)
+                editingPlayer = null
+                screen = Screen.PLAYERS
             }
-            nameResult = result
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             nameResult = NameResult.FAILED
         } finally {
             writingPlayer = false
+        }
+    }
+
+    internal suspend fun retryRoster() {
+        if (screen != Screen.PLAYERS || writingPlayer) return
+        writingPlayer = true
+        try {
+            readRoster(checkNotNull(activeLeague).id)
+        } finally {
+            writingPlayer = false
+        }
+    }
+
+    private suspend fun readRoster(leagueId: String) {
+        try {
+            players = repository.leaguePlayers(leagueId)
+            rosterReadFailed = false
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            rosterReadFailed = true
         }
     }
 
@@ -369,7 +580,7 @@ class ChronicleState internal constructor(
                 return
             }
 
-            val rule = repository.currentRule()
+            val rule = repository.currentRule(checkNotNull(activeLeague).id)
             check(rule.calculation == M_LEAGUE_CALCULATION)
             val parsedScores = scores.map(String::toInt)
             val result = confirmValidScores(parsedScores, seats, names, rule.points)
@@ -394,7 +605,7 @@ class ChronicleState internal constructor(
         val record = MatchRecord(
             id = previous?.id ?: newId(),
             savedAtMillis = previous?.savedAtMillis ?: now(),
-            leagueId = INITIAL_LEAGUE_ID,
+            leagueId = previous?.leagueId ?: checkNotNull(activeLeague).id,
             ruleId = checkNotNull(confirmedRuleId),
             seats = confirmedSeats,
         )
@@ -404,30 +615,37 @@ class ChronicleState internal constructor(
     }
 
     internal suspend fun reconcile() {
-        if (saveState != SaveState.UNKNOWN) return
+        if (screen != Screen.SCORES || saveState != SaveState.UNKNOWN) return
         saveState = SaveState.CHECKING
         applySaveResult(repository.reconcile(checkNotNull(pending)))
     }
 
-    private fun applySaveResult(result: SaveResult) {
+    private suspend fun applySaveResult(result: SaveResult) {
         saveState = when (result) {
             SaveResult.MISSING -> SaveState.FAILED
             SaveResult.UNKNOWN -> SaveState.UNKNOWN
             SaveResult.CONFLICT -> SaveState.CONFLICT
             SaveResult.SAVED -> {
-                seats = List(Seat.entries.size) { null }
-                editedPlayers = List(Seat.entries.size) { false }
-                fields.forEach { field ->
-                    field.edit { replace(0, length, "") }
-                    field.undoState.clearHistory()
-                }
-                confirmation = ScoreConfirmation()
-                confirmedTexts = emptyList()
-                confirmedRuleId = null
-                confirmedSeats = emptyList()
-                pending = null
+                resetScore()
                 SaveState.SAVED
             }
         }
+        if (result == SaveResult.SAVED) returnToStandings()
+    }
+
+    private fun resetScore() {
+        seats = List(Seat.entries.size) { null }
+        editedPlayers = List(Seat.entries.size) { false }
+        fields.forEach { field ->
+            field.edit { replace(0, length, "") }
+            field.undoState.clearHistory()
+        }
+        confirmation = ScoreConfirmation()
+        confirmedTexts = emptyList()
+        confirmedRuleId = null
+        confirmedSeats = emptyList()
+        pending = null
+        showScoreDiscard = false
+        saveState = SaveState.IDLE
     }
 }
