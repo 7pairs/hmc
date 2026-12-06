@@ -43,9 +43,13 @@ class SaveRecreationCheck internal constructor(private val open: () -> Chronicle
     private var checkingHistory by mutableStateOf(false)
     private val historyCheck by lazy { HistoryScreenCheck(repository) }
     private val gatedRepository = object : ChronicleRepository {
+        override suspend fun leagues() = repository.leagues()
         override suspend fun players() = repository.players()
-        override suspend fun writePlayer(id: String?, name: String) = repository.writePlayer(id, name)
-        override suspend fun currentRule() = repository.currentRule()
+        override suspend fun leaguePlayers(leagueId: String) = repository.leaguePlayers(leagueId)
+        override suspend fun writeLeague(id: String, name: String, create: Boolean) = repository.writeLeague(id, name, create)
+        override suspend fun addMembers(leagueId: String, playerIds: Set<String>) = repository.addMembers(leagueId, playerIds)
+        override suspend fun writePlayer(id: String?, name: String, leagueId: String) = repository.writePlayer(id, name, leagueId)
+        override suspend fun currentRule(leagueId: String) = repository.currentRule(leagueId)
         override suspend fun history(leagueId: String) = repository.history(leagueId)
         override suspend fun standingsSource(leagueId: String) = repository.standingsSource(leagueId)
         override suspend fun reconcile(record: MatchRecord) = repository.reconcile(record)
@@ -80,7 +84,7 @@ class SaveRecreationCheck internal constructor(private val open: () -> Chronicle
             Text("画面再生成テスト")
             Text(message)
             Text("保存依頼 ${attempts}回")
-            if (!running && !finished && state.screen == Screen.PLAYERS) {
+            if (!running && !finished && state.screen == Screen.LEAGUES) {
                 Button(onClick = { begin(scope, false) }) { Text("成功を試す") }
                 Button(onClick = { begin(scope, true) }) { Text("失敗と再試行を試す") }
                 Button(onClick = {
@@ -112,10 +116,14 @@ class SaveRecreationCheck internal constructor(private val open: () -> Chronicle
         originalHost = host
         saving = scope.launch {
             reportFailures {
+                state.openLeague(INITIAL_LEAGUE_ID)
+                state.showPlayers()
                 for (name in listOf("A", "B", "C", "D")) {
-                    state.writePlayer(null, name)
+                    state.openPlayerName(null)
+                    state.writePlayer(name)
                     check(state.nameResult == NameResult.SAVED)
                 }
+                state.back()
                 state.showScores()
                 for ((index, score) in listOf("20100", "50000", "-1100", "31000").withIndex()) {
                     state.select(index, state.players[index].id)

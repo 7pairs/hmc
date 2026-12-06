@@ -7,15 +7,20 @@ package blue.lions.hmc
 import android.os.Parcel
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.text.TextRange
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.uuid.Uuid
 
 class AndroidTaskStateTest {
     @Test
@@ -30,6 +35,7 @@ class AndroidTaskStateTest {
         assertEquals(TextRange(2), restored.fields.first().selection)
         assertEquals(original.visibleConfirmation, restored.visibleConfirmation)
         assertTrue(restored.canSave)
+        assertEquals("other", restored.activeLeague?.id)
 
         // A seat edit followed by a move back still requires reconfirmation.
         original.select(0, "B")
@@ -40,10 +46,34 @@ class AndroidTaskStateTest {
         assertFalse(edited.canSave)
 
         val fresh = repository.newState()
-        fresh.loadPlayers()
+        fresh.loadLeagues()
+        assertEquals(Screen.LEAGUES, fresh.screen)
+        assertEquals(Screen.LEAGUES, repository.restore(fresh).screen)
         assertTrue(fresh.seats.all { it == null })
         assertTrue(fresh.fields.all { it.text.isEmpty() })
         assertFalse(fresh.canSave)
+    }
+
+    @Test
+    fun restoresLegacyInputToTheInitialLeague() = runBlocking {
+        val repository = TaskRepository()
+        val original = repository.newState()
+        original.loadLeagues()
+        original.openLeague(INITIAL_LEAGUE_ID)
+        original.showScores()
+        original.select(0, "A")
+        original.fields.first().setTextAndPlaceCursorAtEnd("20100")
+
+        val legacy = original.saveAndroidTaskState().apply {
+            remove("leagueId")
+            remove("showingScores")
+        }
+        val restored = ChronicleState(repository, { error("unexpected ID") }, { error("unexpected time") }, legacy.toChronicleTaskDraft())
+        restored.loadLeagues()
+        assertEquals(Screen.SCORES, restored.screen)
+        assertEquals(INITIAL_LEAGUE_ID, restored.activeLeague?.id)
+        assertEquals("A", restored.seats.first())
+        assertEquals("20100", restored.fields.first().text.toString())
     }
 
     @Test
@@ -95,8 +125,99 @@ class AndroidTaskStateTest {
         assertTrue(restored.fields.all { it.text.isEmpty() })
     }
 
+    @Test
+    fun interruptedSaveOrLookupChecksTheRoomRecordBeforeWritingAgain() = runBlocking {
+        for (interrupted in listOf(SaveState.WORKING, SaveState.CHECKING)) {
+            for (committed in listOf(false, true)) checkInterruptedTask(interrupted, committed)
+        }
+    }
+
+    private suspend fun checkInterruptedTask(interrupted: SaveState, committed: Boolean) = coroutineScope {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(context.cacheDir, "restore-" + Uuid.random())
+        check(directory.mkdir())
+        val path = File(directory, CHRONICLE_FILENAME).absolutePath
+        try {
+            val (draft, request, initialHistory) = withDatabase(openAndroidChronicle(path, context)) { database ->
+                val repository = RoomChronicleRepository(database)
+                listOf("A", "B", "C", "D").forEach { assertEquals(NameResult.SAVED, repository.writePlayer(null, it)) }
+                val roster = repository.players()
+                assertEquals(NameResult.SAVED, repository.writeLeague("other", "Other", create = true))
+                assertTrue(repository.addMembers("other", roster.map { it.id }.toSet()))
+                val scores = listOf(35000, 40000, 15000, 10000)
+                val initial = MatchRecord(
+                    "initial-match", 12L, INITIAL_LEAGUE_ID, INITIAL_RULE_ID,
+                    Seat.entries.mapIndexed { index, seat -> SeatScore(seat, roster[index].id, scores[index]) },
+                )
+                assertEquals(SaveResult.SAVED, repository.save(initial))
+                val entered = CompletableDeferred<MatchRecord>()
+                val gate = CompletableDeferred<Unit>()
+                val interruptedRepository = object : ChronicleRepository by repository {
+                    override suspend fun save(record: MatchRecord): SaveResult {
+                        if (committed) assertEquals(SaveResult.SAVED, repository.save(record))
+                        if (interrupted == SaveState.WORKING) {
+                            entered.complete(record)
+                            gate.await()
+                        }
+                        return SaveResult.UNKNOWN
+                    }
+
+                    override suspend fun reconcile(record: MatchRecord): SaveResult {
+                        entered.complete(record)
+                        gate.await()
+                        return repository.reconcile(record)
+                    }
+                }
+                val original = ChronicleState(interruptedRepository, { "restored-match" }, { 42L })
+                original.fillAndConfirm()
+                val operation = launch {
+                    original.save()
+                    if (interrupted == SaveState.CHECKING) original.reconcile()
+                }
+                val originalRequest = withTimeout(5_000) { entered.await() }
+                assertEquals(interrupted, original.saveState)
+                val snapshot = original.parcelledDraft()
+                operation.cancelAndJoin()
+                Triple(snapshot, originalRequest, repository.history(INITIAL_LEAGUE_ID))
+            }
+            withDatabase(openAndroidChronicle(path, context)) { database ->
+                val repository = RoomChronicleRepository(database)
+                val restored = ChronicleState(repository, { error("new ID") }, { error("new timestamp") }, draft)
+                restored.loadLeagues()
+                assertEquals("other", restored.activeLeague?.id)
+                assertEquals(SaveState.UNKNOWN, restored.saveState)
+                val expectedCount = if (committed) 1 else 0
+                assertEquals(expectedCount, repository.history("other").size)
+                restored.reconcile()
+                assertEquals(expectedCount, repository.history("other").size)
+                assertEquals(initialHistory, repository.history(INITIAL_LEAGUE_ID))
+                if (committed) {
+                    assertEquals(Screen.STANDINGS, restored.screen)
+                } else {
+                    assertEquals(SaveState.FAILED, restored.saveState)
+                    restored.save()
+                    assertEquals(SaveState.SAVED, restored.saveState)
+                }
+                assertEquals(listOf(request.id), repository.history("other").map { it.id })
+                assertEquals(SaveResult.SAVED, repository.reconcile(request))
+                assertEquals(initialHistory, repository.history(INITIAL_LEAGUE_ID))
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    private suspend fun <T> withDatabase(database: ChronicleDatabase, block: suspend (ChronicleDatabase) -> T): T =
+        try {
+            block(database)
+        } finally {
+            database.close()
+        }
+
     private suspend fun ChronicleState.fillAndConfirm() {
-        loadPlayers()
+        loadLeagues()
+        openLeague("other")
+        showScores()
         listOf("20100", "50000", "-1100", "31000").forEachIndexed { i, score ->
             select(i, players[i].id)
             fields[i].setTextAndPlaceCursorAtEnd(score)
@@ -113,11 +234,18 @@ class AndroidTaskStateTest {
         var reconcileResult = SaveResult.UNKNOWN
 
         override suspend fun players() = listOf("A", "B", "C", "D").map { Player(it, it) }
-        override suspend fun writePlayer(id: String?, name: String) = error("unexpected write")
-        override suspend fun currentRule() =
+        override suspend fun leagues() = listOf(
+            LeagueSummary(INITIAL_LEAGUE_ID, "Initial", 4, 0),
+            LeagueSummary("other", "Other", 4, 0),
+        )
+        override suspend fun leaguePlayers(leagueId: String) = players()
+        override suspend fun writeLeague(id: String, name: String, create: Boolean) = error("unexpected league write")
+        override suspend fun addMembers(leagueId: String, playerIds: Set<String>) = error("unexpected membership write")
+        override suspend fun writePlayer(id: String?, name: String, leagueId: String) = error("unexpected write")
+        override suspend fun currentRule(leagueId: String) =
             MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30))
         override suspend fun history(leagueId: String) = emptyList<SavedMatch>()
-        override suspend fun standingsSource(leagueId: String) = error("unexpected standings read")
+        override suspend fun standingsSource(leagueId: String) = LeagueStandingsSource(players(), emptyList())
         override suspend fun correct(correction: MatchCorrection) = error("unexpected correction")
         override suspend fun reconcileCorrection(correction: MatchCorrection) = error("unexpected correction lookup")
 
@@ -134,17 +262,20 @@ class AndroidTaskStateTest {
         fun newState() = ChronicleState(this, { "original" }, { 42L })
 
         suspend fun restore(original: ChronicleState): ChronicleState {
-            val parcel = Parcel.obtain()
-            val draft = try {
-                parcel.writeBundle(original.saveAndroidTaskState())
-                parcel.setDataPosition(0)
-                checkNotNull(parcel.readBundle()).toChronicleTaskDraft()
-            } finally {
-                parcel.recycle()
-            }
-            val restored = ChronicleState(this, { error("unexpected ID") }, { error("unexpected time") }, draft)
-            restored.loadPlayers()
+            val restored = ChronicleState(this, { error("unexpected ID") }, { error("unexpected time") }, original.parcelledDraft())
+            restored.loadLeagues()
             return restored
         }
+    }
+}
+
+private fun ChronicleState.parcelledDraft(): ChronicleTaskDraft {
+    val parcel = Parcel.obtain()
+    return try {
+        parcel.writeBundle(saveAndroidTaskState())
+        parcel.setDataPosition(0)
+        checkNotNull(parcel.readBundle()).toChronicleTaskDraft()
+    } finally {
+        parcel.recycle()
     }
 }

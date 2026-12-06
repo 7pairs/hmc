@@ -19,7 +19,46 @@ internal class RoomChronicleRepository(
 
     override suspend fun players(): List<Player> = dao.players().map { Player(it.id, it.name) }
 
-    override suspend fun writePlayer(id: String?, name: String): NameResult {
+    override suspend fun leagues(): List<LeagueSummary> = dao.leagues()
+
+    override suspend fun leaguePlayers(leagueId: String): List<Player> =
+        dao.leaguePlayers(leagueId).map { Player(it.id, it.name) }
+
+    override suspend fun writeLeague(id: String, name: String, create: Boolean): NameResult {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return NameResult.EMPTY
+        return try {
+            database.useWriterConnection { connection ->
+                connection.immediateTransaction {
+                    if (dao.otherLeagueWithName(id, trimmed) != null) return@immediateTransaction NameResult.DUPLICATE
+                    if (create) {
+                        dao.insertLeague(LeagueEntity(id, trimmed, INITIAL_RULE_ID))
+                    } else if (dao.renameLeague(id, trimmed) != 1) {
+                        return@immediateTransaction NameResult.FAILED
+                    }
+                    NameResult.SAVED
+                }
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            NameResult.FAILED
+        }
+    }
+
+    override suspend fun addMembers(leagueId: String, playerIds: Set<String>): Boolean = try {
+        database.useWriterConnection { connection ->
+            connection.immediateTransaction {
+                val existing = dao.leaguePlayers(leagueId).mapTo(mutableSetOf()) { it.id }
+                (playerIds - existing).forEach { dao.insertMember(LeagueMemberEntity(leagueId, it)) }
+            }
+        }
+        true
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        false
+    }
+
+    override suspend fun writePlayer(id: String?, name: String, leagueId: String): NameResult {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return NameResult.EMPTY
         return try {
@@ -30,7 +69,7 @@ internal class RoomChronicleRepository(
                     if (id == null) {
                         val newId = Uuid.random().toString()
                         dao.insertPlayer(PlayerEntity(newId, trimmed))
-                        dao.insertMember(LeagueMemberEntity(INITIAL_LEAGUE_ID, newId))
+                        dao.insertMember(LeagueMemberEntity(leagueId, newId))
                     } else if (dao.rename(id, trimmed) != 1) {
                         return@immediateTransaction NameResult.FAILED
                     }
@@ -43,7 +82,7 @@ internal class RoomChronicleRepository(
         }
     }
 
-    override suspend fun currentRule(): MatchRule = dao.currentRule(INITIAL_LEAGUE_ID).toMatchRule()
+    override suspend fun currentRule(leagueId: String): MatchRule = dao.currentRule(leagueId).toMatchRule()
 
     override suspend fun standingsSource(leagueId: String): LeagueStandingsSource =
         database.useReaderConnection { connection ->
@@ -63,6 +102,7 @@ internal class RoomChronicleRepository(
                 rows.map { row ->
                     SavedMatchSeat(Seat.valueOf(row.seat), Player(row.playerId, row.playerName), row.score)
                 },
+                first.leagueId,
             )
         }
 
@@ -134,8 +174,7 @@ internal class RoomChronicleRepository(
 
     private suspend fun validSeats(leagueId: String, seats: List<SeatScore>): Boolean {
         val players = seats.map { it.playerId }
-        return leagueId == INITIAL_LEAGUE_ID &&
-            seats.size == Seat.entries.size &&
+        return seats.size == Seat.entries.size &&
             seats.map { it.seat }.toSet() == Seat.entries.toSet() &&
             players.distinct().size == Seat.entries.size &&
             dao.members(leagueId, players).size == Seat.entries.size

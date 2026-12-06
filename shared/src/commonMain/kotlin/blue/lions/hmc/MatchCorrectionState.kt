@@ -17,11 +17,11 @@ internal class MatchCorrectionState(match: SavedMatch, players: List<Player>) {
     private val ordered = match.seats.sortedBy { it.seat }
     private val rule = match.rule
     private val original = MatchRecord(
-        match.id, match.savedAtMillis, INITIAL_LEAGUE_ID, rule.id,
+        match.id, match.savedAtMillis, match.leagueId, rule.id,
         ordered.map { SeatScore(it.seat, it.player.id, it.score) },
     )
     private val playersById = (players + ordered.map { it.player }).associateBy { it.id }
-    val candidates = playersById.values.toList()
+    val candidates = players
     private val names = playersById.mapValues { (_, player) -> player.name }
 
     val fields = ordered.map { TextFieldState(it.score.toString()) }
@@ -53,7 +53,7 @@ internal class MatchCorrectionState(match: SavedMatch, players: List<Player>) {
             editedPlayers.none { it } && editedScores.none { it }
 
     fun select(seat: Int, player: String) {
-        if (!canEdit || player !in playersById) return
+        if (!canEdit || candidates.none { it.id == player }) return
         val updated = assignPlayer(seats, seat, player).map { checkNotNull(it) }
         editedPlayers = seats.indices.map { editedPlayers[it] || seats[it] != updated[it] }
         seats = updated

@@ -28,11 +28,15 @@ internal class ChroniclePersistenceChecks(private val open: () -> ChronicleDatab
             val roster = registerPlayers(repository)
             assertEquals(NameResult.DUPLICATE, repository.writePlayer(null, " A "))
             assertEquals(NameResult.DUPLICATE, repository.writePlayer(roster.first().id, "B"))
+            assertEquals(NameResult.SAVED, repository.writeLeague("other", "Other", create = true))
+            assertTrue(repository.addMembers("other", roster.map { it.id }.toSet()))
             db.execute("INSERT INTO rules (id, name, calculation, first, second, third, fourth) VALUES ('A', 'A', '$M_LEAGUE_CALCULATION', 60, 10, -10, -60)")
-            db.execute("UPDATE leagues SET ruleId = 'A' WHERE id = '$INITIAL_LEAGUE_ID'")
+            db.execute("UPDATE leagues SET ruleId = 'A' WHERE id = 'other'")
 
             val state = ChronicleState(repository, { "first" }, { 123L })
-            state.loadPlayers()
+            state.loadLeagues()
+            state.openLeague("other")
+            state.showScores()
             val scores = listOf(20100, 50000, -1100, 31000)
             scores.forEachIndexed { index, score ->
                 state.select(index, roster[index].id)
@@ -40,10 +44,11 @@ internal class ChroniclePersistenceChecks(private val open: () -> ChronicleDatab
             }
             state.confirm()
             assertEquals("+80.0 pt", state.visibleConfirmation.rows[1].points)
-            db.execute("UPDATE leagues SET ruleId = '$INITIAL_RULE_ID' WHERE id = '$INITIAL_LEAGUE_ID'")
+            db.execute("UPDATE leagues SET ruleId = '$INITIAL_RULE_ID' WHERE id = 'other'")
             state.save()
             assertEquals(SaveState.SAVED, state.saveState)
-            val first = match("first", roster, ruleId = "A")
+            assertEquals(0, repository.history(INITIAL_LEAGUE_ID).size)
+            val first = match("first", roster, ruleId = "A").copy(leagueId = "other")
             val second = match("second", roster.drop(1).reversed())
             assertEquals(SaveResult.SAVED, repository.save(second))
             assertEquals(NameResult.SAVED, repository.writePlayer(roster.first().id, "A changed"))
@@ -52,7 +57,7 @@ internal class ChroniclePersistenceChecks(private val open: () -> ChronicleDatab
 
         withDatabase { db, repository ->
             assertEquals(5, db.count("players"))
-            assertEquals(5, db.count("league_members"))
+            assertEquals(10, db.count("league_members"))
             assertEquals(5, db.chronicle().members(INITIAL_LEAGUE_ID, repository.players().map { it.id }).size)
             assertEquals("A changed", repository.players().first().name)
             assertEquals(2, db.count("matches"))
@@ -195,20 +200,65 @@ internal class ChroniclePersistenceChecks(private val open: () -> ChronicleDatab
             assertEquals(CorrectionResult.SAVED, repository.correct(MatchCorrection(first, corrected)))
             assertEquals(NameResult.SAVED, repository.writePlayer(players.first().id, "A changed"))
 
-            val dao = db.chronicle()
-            db.execute("INSERT INTO leagues (id, name, ruleId) VALUES ('other', 'Other', 'new')")
-            dao.insertPlayer(PlayerEntity("guest", "Guest"))
-            val otherSeats = second.seats.map { if (it.seat == Seat.EAST) it.copy(playerId = "guest") else it }
-            otherSeats.forEach { dao.insertMember(LeagueMemberEntity("other", it.playerId)) }
-            dao.insertMatch(MatchEntity("other-match", second.savedAtMillis, "other", "new"))
-            dao.insertSeats(otherSeats.map { SeatEntity("other-match", it.seat.name, it.playerId, it.score) })
+            assertEquals(NameResult.SAVED, repository.writeLeague("other", " Other ", create = true))
+            assertEquals(NameResult.EMPTY, repository.writeLeague("third", " ", create = true))
+            assertEquals(NameResult.DUPLICATE, repository.writeLeague("third", "Other", create = true))
+            assertEquals(NameResult.DUPLICATE, repository.writeLeague(INITIAL_LEAGUE_ID, "Other", create = false))
+            assertEquals(NameResult.EMPTY, repository.writeLeague("other", " ", create = false))
+            assertEquals(NameResult.SAVED, repository.writeLeague("other", " Other ", create = false))
+            assertEquals(INITIAL_RULE_ID, repository.currentRule("other").id)
+            db.execute("UPDATE leagues SET ruleId = 'new' WHERE id = 'other'")
+            assertTrue(repository.addMembers("other", players.drop(1).take(3).map { it.id }.toSet()))
+            assertEquals(NameResult.SAVED, repository.writePlayer(null, "Guest", "other"))
+            val guest = repository.leaguePlayers("other").single { it.name == "Guest" }
+            val otherSeats = second.seats.map { if (it.seat == Seat.EAST) it.copy(playerId = guest.id) else it }
+            val other = second.copy(id = "other-match", leagueId = "other", seats = otherSeats)
+            assertEquals(SaveResult.SAVED, repository.save(other))
+            val nonMemberSeats = otherSeats.toMutableList().apply { this[0] = this[0].copy(playerId = players.first().id) }
+            assertEquals(SaveResult.MISSING, repository.save(other.copy(id = "invalid-other", seats = nonMemberSeats)))
+            assertEquals(CorrectionResult.RETRY, repository.correct(MatchCorrection(other, nonMemberSeats)))
+            assertEquals(SaveResult.SAVED, repository.reconcile(other))
+            assertEquals(SaveResult.CONFLICT, repository.reconcile(other.copy(leagueId = INITIAL_LEAGUE_ID)))
+            assertEquals(
+                CorrectionResult.CONFLICT,
+                repository.reconcileCorrection(MatchCorrection(other.copy(leagueId = INITIAL_LEAGUE_ID), otherSeats)),
+            )
+            assertEquals(CorrectionResult.SAVED, repository.correct(MatchCorrection(other, correctedSeats(other))))
+            assertEquals(NameResult.SAVED, repository.writeLeague("other", "Second", create = false))
             players
         }
 
         withDatabase { _, repository ->
+            assertEquals(listOf(INITIAL_LEAGUE_ID, "other"), repository.leagues().map { it.id })
+            assertEquals(LeagueSummary("other", "Second", 4, 1), repository.leagues().last())
+            assertEquals(roster.drop(1).take(3).map { it.id }, repository.leaguePlayers("other").dropLast(1).map { it.id })
+            val correctedOther = repository.history("other").single()
+            val otherRoster = repository.leaguePlayers("other")
+            assertEquals("other", correctedOther.leagueId)
+            assertEquals("other-match", correctedOther.id)
+            assertEquals("new", correctedOther.rule.id)
+            assertEquals(
+                listOf(
+                    Triple(Seat.EAST, otherRoster[0].id, 45000),
+                    Triple(Seat.SOUTH, otherRoster[3].id, 30000),
+                    Triple(Seat.WEST, otherRoster[1].id, 15000),
+                    Triple(Seat.NORTH, otherRoster[2].id, 10000),
+                ),
+                correctedOther.seats.sortedBy { it.seat }.map { Triple(it.seat, it.player.id, it.score) },
+            )
+            val otherStandings = calculateLeagueStandings(repository.standingsSource("other"))
+            assertEquals(1, otherStandings.matchCount)
+            assertEquals(listOf(otherRoster[0].id, otherRoster[3].id, otherRoster[1].id, otherRoster[2].id),
+                otherStandings.rows.map { it.player.id })
+            assertEquals(listOf(1, 2, 3, 4), otherStandings.rows.map { it.place })
+            assertEquals(List(4) { 1 }, otherStandings.rows.map { it.appearances })
+            assertEquals(listOf(750L, 0L, -250L, -500L), otherStandings.rows.map { it.pointsInTenths })
             val source = repository.standingsSource(INITIAL_LEAGUE_ID)
             assertEquals(roster.map { it.id }, source.members.map { it.id })
             assertEquals(setOf("first", "second"), source.matches.map { it.id }.toSet())
+            val first = source.matches.single { it.id == "first" }
+            assertEquals(INITIAL_RULE_ID, first.rule.id)
+            assertEquals(listOf(45000, 30000, 15000, 10000), first.seats.sortedBy { it.seat }.map { it.score })
             val standings = calculateLeagueStandings(source)
             assertEquals(2, standings.matchCount)
             assertEquals(listOf(850L, 650L, 0L, -500L, -1000L), standings.rows.map { it.pointsInTenths })

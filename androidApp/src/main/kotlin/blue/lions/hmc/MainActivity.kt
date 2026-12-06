@@ -12,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -26,8 +27,9 @@ class MainActivity : ComponentActivity() {
         })[EntryViewModel::class]
         savedStateRegistry.registerSavedStateProvider(CHRONICLE_TASK_STATE, model.state::saveAndroidTaskState)
         setContent {
-            BackHandler(enabled = model.state.isShowingHistory, onBack = model.state::backFromHistory)
-            BackHandler(enabled = model.state.isShowingStandings, onBack = model.state::backFromStandings)
+            BackHandler(enabled = model.state.canUseSystemBack) {
+                model.viewModelScope.launch { model.state.back() }
+            }
             App(model.state, model.viewModelScope)
         }
     }
