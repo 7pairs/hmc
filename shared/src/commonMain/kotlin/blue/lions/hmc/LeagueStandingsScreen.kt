@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -33,82 +34,90 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun LeagueStandingsScreen(state: ChronicleState, scope: CoroutineScope) {
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = { scope.launch { state.back() } }) { Text("戻る") }
-            Text(
-                checkNotNull(state.activeLeague).name,
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.semantics { heading() },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+    val league = checkNotNull(state.activeLeague)
+    LazyColumn(Modifier.fillMaxSize().safeDrawingPadding()) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = { scope.launch { state.back() } }) { Text("戻る") }
+                Text(
+                    league.name,
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.semantics { heading() },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            HorizontalDivider()
         }
-        HorizontalDivider()
-        Column(
-            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text("リーグ順位", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(enabled = state.canAddMatch, onClick = state::showScores) { Text("半荘を追加") }
-                OutlinedButton(onClick = { scope.launch { state.openHistory() } }) { Text("半荘履歴") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(enabled = state.standings is StandingsLoad.Ready, onClick = state::showPlayers) {
-                    Text("所属選手")
+        item {
+            Column(
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text("リーグ順位", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = state.canAddMatch, onClick = state::showScores) { Text("半荘を追加") }
+                    OutlinedButton(onClick = { scope.launch { state.openHistory() } }) { Text("半荘履歴") }
                 }
-                TextButton(onClick = { state.openLeagueName(create = false) }) { Text("リーグ名を変更") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = state.standings is StandingsLoad.Ready, onClick = state::showPlayers) {
+                        Text("所属選手")
+                    }
+                    TextButton(onClick = { state.openLeagueName(create = false) }) { Text("リーグ名を変更") }
+                }
+                if (state.standings is StandingsLoad.Ready && !state.canAddMatch) {
+                    Text("「所属選手」から選手を追加し、4人そろうと半荘を追加できます。")
+                }
+                if (state.saveState == SaveState.SAVED) Text("保存しました")
             }
-            if (state.standings is StandingsLoad.Ready && !state.canAddMatch) {
-                Text("「所属選手」から選手を追加し、4人そろうと半荘を追加できます。")
-            }
-            if (state.saveState == SaveState.SAVED) Text("保存しました")
         }
         when (val load = state.standings) {
-            StandingsLoad.Loading -> Text("リーグ順位を読み込み中", Modifier.padding(16.dp))
-            StandingsLoad.Failed -> Column(
-                Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("リーグ順位を読み込めませんでした。", color = MaterialTheme.colorScheme.error)
-                OutlinedButton(onClick = { scope.launch { state.retryStandings() } }) {
-                    Text("読み込み直す")
+            StandingsLoad.Loading -> item {
+                Text("リーグ順位を読み込み中", Modifier.padding(16.dp))
+            }
+            StandingsLoad.Failed -> item {
+                Column(
+                    Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("リーグ順位を読み込めませんでした。", color = MaterialTheme.colorScheme.error)
+                    OutlinedButton(onClick = { scope.launch { state.retryStandings() } }) {
+                        Text("読み込み直す")
+                    }
                 }
             }
-            is StandingsLoad.Ready -> StandingsTable(load.result)
+            is StandingsLoad.Ready -> standingsTable(load.result)
         }
     }
 }
 
-@Composable
-private fun StandingsTable(result: LeagueStandings) {
-    LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+private fun LazyListScope.standingsTable(result: LeagueStandings) {
+    item {
+        Text(
+            "集計 ${result.matchCount}半荘",
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (result.rows.isEmpty()) {
         item {
-            Text(
-                "集計 ${result.matchCount}半荘",
-                modifier = Modifier.padding(vertical = 12.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text("リーグに登録された選手はいません", Modifier.padding(horizontal = 16.dp))
         }
-        if (result.rows.isEmpty()) {
-            item { Text("リーグに登録された選手はいません") }
-        } else {
-            item {
-                StandingsRow {
-                    StandingCells("順位", "選手名", "出場数", "累計ポイント")
-                }
+    } else {
+        item {
+            StandingsRow {
+                StandingCells("順位", "選手名", "出場数", "累計ポイント")
             }
-            items(result.rows, key = { it.player.id }) { row ->
-                StandingsRow {
-                    StandingCells(
-                        "${row.place}位", row.player.name, row.appearances.toString(), formatPoints(row.pointsInTenths),
-                    )
-                }
+        }
+        items(result.rows, key = { it.player.id }) { row ->
+            StandingsRow {
+                StandingCells(
+                    "${row.place}位", row.player.name, row.appearances.toString(), formatPoints(row.pointsInTenths),
+                )
             }
         }
     }
@@ -117,12 +126,12 @@ private fun StandingsTable(result: LeagueStandings) {
 @Composable
 private fun StandingsRow(content: @Composable RowScope.() -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
     )
-    HorizontalDivider()
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
 }
 
 @Composable
