@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -43,6 +44,8 @@ internal fun LeagueStandingsScreen(state: ChronicleState, scope: CoroutineScope)
                 checkNotNull(state.activeLeague).name,
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.semantics { heading() },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         HorizontalDivider()
