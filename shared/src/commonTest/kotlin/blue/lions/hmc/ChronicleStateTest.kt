@@ -18,15 +18,176 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 
 class ChronicleStateTest {
     private val repository = FakeChronicle()
     private var issuedIds = 0
     private var now = 42L
+    private var timeZone = TimeZone.of("Asia/Tokyo")
     private val state = ChronicleState(
-        repository, { "match-${++issuedIds}" }, { now }, historyTimeZone = { TimeZone.of("Asia/Tokyo") },
+        repository, { "match-${++issuedIds}" }, { now }, historyTimeZone = { timeZone },
     )
+
+    @Test
+    fun initialFutureDateRejectionDoesNotSetTheIdOrSaveTime() = immediate {
+        now = millis("2026-12-07T00:00:00Z")
+        prepareMatch()
+        applyDate(LocalDate(2026, 12, 7), "08", "59")
+        now = millis("2026-12-06T14:59:00Z")
+        state.save()
+        assertTrue(state.dateSaveError)
+        assertEquals(0, issuedIds)
+        assertTrue(repository.saves.isEmpty())
+        assertNull(state.taskDraft().pending)
+
+        now = millis("2026-12-06T15:01:00Z")
+        state.clearSpecifiedDate()
+        state.save()
+        val request = repository.saves.single()
+        assertEquals(now, request.savedAtMillis)
+        assertEquals(now, request.playedAtMillis)
+    }
+
+    @Test
+    fun retryChangesOrClearsTheDateWithoutReplacingTheOriginalSaveTime() = immediate {
+        now = millis("2026-12-07T14:59:00Z")
+        prepareMatch()
+        applyDate(LocalDate(2026, 12, 6), "21", "43")
+        repository.saveResult = SaveResult.UNKNOWN
+        state.save()
+        val first = repository.saves.single()
+        assertEquals(millis("2026-12-06T12:43:00Z"), first.playedAtMillis)
+        assertEquals(now, first.savedAtMillis)
+
+        now = first.playedAtMillis - 1
+        repository.lookup = SaveResult.MISSING
+        state.reconcile()
+        assertEquals(listOf(first), repository.lookups)
+        state.save()
+        assertTrue(state.dateSaveError)
+        assertEquals(listOf(first), repository.saves)
+
+        now = millis("2026-12-07T15:01:00Z")
+        applyDate(LocalDate(2026, 12, 6), "21", "44")
+        repository.saveResult = SaveResult.MISSING
+        state.save()
+        assertEquals(first.copy(playedAtMillis = first.playedAtMillis + 60_000L), repository.saves.last())
+        state.clearSpecifiedDate()
+        repository.saveResult = SaveResult.SAVED
+        state.save()
+        assertEquals(first.copy(playedAtMillis = first.savedAtMillis), repository.saves.last())
+        state.showScores()
+        assertNull(state.specifiedPlayedAtMillis)
+    }
+
+    @Test
+    fun keepsAnAppliedDateAcrossScoreEditsAndCancelsOnlyTheDateDialog() = immediate {
+        now = millis("2026-12-07T00:00:00Z")
+        prepareMatch()
+        val date = LocalDate(2026, 12, 6)
+        state.openDateEditor()
+        state.applyDate(date, "24", "00")
+        assertNotNull(state.dateEditor?.error)
+        assertNull(state.specifiedPlayedAtMillis)
+        state.applyDate(date, "21", "43")
+        val played = assertNotNull(state.specifiedPlayedAtMillis)
+        state.openDateEditor()
+        state.back()
+        assertNull(state.dateEditor)
+        assertFalse(state.showScoreDiscard)
+
+        state.fields[0].setTextAndPlaceCursorAtEnd("20200")
+        state.fields[1].setTextAndPlaceCursorAtEnd("49900")
+        state.openDateEditor()
+        assertNull(state.dateEditor)
+        assertFalse(state.canSave)
+        state.confirm()
+        assertEquals(played, state.specifiedPlayedAtMillis)
+        state.openDateEditor()
+        assertEquals(43, assertNotNull(state.dateEditor).initial.minute)
+    }
+
+    @Test
+    fun dateOnlyCorrectionRegroupsTheHistoryInTheEditorsTimeZone() = immediate {
+        now = millis("2026-12-07T03:00:00Z")
+        loadRoster()
+        repository.historyMatches = listOf(
+            historyMatch("earlier").copy(playedAtMillis = millis("2026-12-06T21:00:00Z")),
+            historyMatch("move").copy(playedAtMillis = millis("2026-12-07T02:00:00Z")),
+        )
+        state.openHistory()
+        state.openHistoryMatch("move", HistoryListPosition())
+        assertEquals(2, state.selectedHistoryMatch?.number)
+        timeZone = TimeZone.UTC
+        state.openCorrection()
+        val editor = assertNotNull(state.correction)
+        assertEquals(1, editor.originalNumber)
+        timeZone = TimeZone.of("Asia/Tokyo")
+        applyDate(LocalDate(2026, 12, 6), "23", "30")
+        assertTrue(editor.canSave)
+        assertTrue(editor.visibleConfirmation.rows.isEmpty())
+        state.saveCorrection()
+        val request = repository.corrections.single()
+        assertEquals(request.original.seats, request.seats)
+        assertEquals(millis("2026-12-06T23:30:00Z"), request.playedAtMillis)
+        val moved = assertNotNull(state.selectedHistoryMatch)
+        assertEquals(LocalDate(2026, 12, 6), moved.date)
+        assertEquals("23:30", moved.time)
+        assertEquals(2, moved.number)
+        state.backFromHistory()
+        assertEquals("move", state.historyReturnMatchId)
+    }
+
+    @Test
+    fun correctionChecksTheClockBeforeWritingButNotBeforeReconciling() = immediate {
+        now = millis("2026-12-07T03:00:00Z")
+        loadRoster()
+        val editor = openCorrection(correctionMatch())
+        val date = LocalDate(2026, 12, 7)
+        applyDate(date, "11", "59")
+        now = millis("2026-12-07T02:58:00Z")
+        state.saveCorrection()
+        assertTrue(editor.dateSaveError)
+        assertTrue(repository.corrections.isEmpty())
+        correctScores(editor)
+        state.saveCorrection()
+        assertTrue(repository.corrections.isEmpty())
+
+        now = millis("2026-12-07T03:01:00Z")
+        repository.correctionResult = CorrectionResult.UNKNOWN
+        state.saveCorrection()
+        val request = repository.corrections.single()
+        now = millis("2026-12-07T02:58:00Z")
+        repository.correctionLookupResult = CorrectionResult.RETRY
+        state.reconcileCorrection()
+        assertEquals(listOf(request), repository.correctionLookups)
+        assertEquals(CorrectionState.RETRY, editor.state)
+        val confirmation = editor.visibleConfirmation
+        state.saveCorrection()
+        assertEquals(listOf(request), repository.corrections)
+        assertTrue(editor.dateSaveError)
+        assertEquals(request.playedAtMillis, editor.playedAtMillis)
+        assertEquals(confirmation, editor.visibleConfirmation)
+
+        now = millis("2026-12-07T03:01:00Z")
+        state.saveCorrection()
+        now = millis("2026-12-07T02:58:00Z")
+        repository.correctionLookupResult = CorrectionResult.SAVED
+        state.reconcileCorrection()
+        assertEquals(repository.corrections, repository.correctionLookups)
+        assertNull(state.correction)
+    }
+
+    private fun applyDate(date: LocalDate, hour: String, minute: String) {
+        state.openDateEditor()
+        assertNotNull(state.dateEditor)
+        state.applyDate(date, hour, minute)
+        assertNull(state.dateEditor)
+    }
+
+    private fun millis(value: String) = Instant.parse(value).toEpochMilliseconds()
 
     @Test
     fun registrationAndStartup() = immediate {

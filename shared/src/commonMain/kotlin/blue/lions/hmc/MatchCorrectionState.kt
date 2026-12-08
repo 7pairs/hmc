@@ -9,16 +9,23 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.datetime.TimeZone
 
 internal enum class CorrectionState { EDITING, SAVING, RETRY, UNKNOWN, CHECKING, CONFLICT, RELOADING, RELOAD_FAILED }
 
 @OptIn(ExperimentalFoundationApi::class)
-internal class MatchCorrectionState(match: SavedMatch, players: List<Player>) {
-    private val ordered = match.seats.sortedBy { it.seat }
-    private val rule = match.rule
+internal class MatchCorrectionState(
+    match: HistoryMatch,
+    players: List<Player>,
+    val timeZone: TimeZone,
+) {
+    val originalNumber = match.number
+    private val ordered = match.saved.seats.sortedBy { it.seat }
+    private val rule = match.saved.rule
     private val original = MatchRecord(
-        match.id, match.savedAtMillis, match.leagueId, rule.id,
+        match.id, match.saved.savedAtMillis, match.saved.leagueId, rule.id,
         ordered.map { SeatScore(it.seat, it.player.id, it.score) },
+        match.saved.playedAtMillis,
     )
     private val playersById = (players + ordered.map { it.player }).associateBy { it.id }
     val candidates = players
@@ -30,6 +37,10 @@ internal class MatchCorrectionState(match: SavedMatch, players: List<Player>) {
     var state by mutableStateOf(CorrectionState.EDITING)
     var showDiscard by mutableStateOf(false)
     var pending: MatchCorrection? = null
+    var playedAtMillis by mutableStateOf(original.playedAtMillis)
+        private set
+    var dateSaveError by mutableStateOf(false)
+        private set
 
     private var confirmation by mutableStateOf(ScoreConfirmation())
     private var confirmedTexts by mutableStateOf(ordered.map { it.score.toString() })
@@ -38,10 +49,12 @@ internal class MatchCorrectionState(match: SavedMatch, players: List<Player>) {
 
     val canEdit: Boolean
         get() = !showDiscard && (state == CorrectionState.EDITING || state == CorrectionState.RETRY)
-    val hasChanges: Boolean
+    private val seatsChanged: Boolean
         get() = ordered.indices.any { index ->
             seats[index] != ordered[index].player.id || fields[index].text.toString() != ordered[index].score.toString()
         }
+    val dateChanged: Boolean get() = playedAtMillis != original.playedAtMillis
+    val hasChanges: Boolean get() = dateChanged || seatsChanged
     private val editedScores: List<Boolean>
         get() = fields.mapIndexed { index, field ->
             field.undoState.canUndo || field.undoState.canRedo || field.text.toString() != confirmedTexts[index]
@@ -49,8 +62,23 @@ internal class MatchCorrectionState(match: SavedMatch, players: List<Player>) {
     val visibleConfirmation: ScoreConfirmation
         get() = confirmation.afterEdits(editedScores, editedPlayers)
     val canSave: Boolean
-        get() = canEdit && confirmedSeats.isNotEmpty() && confirmedSeats != original.seats &&
-            editedPlayers.none { it } && editedScores.none { it }
+        get() = canEdit && if (seatsChanged) {
+            confirmedSeats.isNotEmpty() && (dateChanged || confirmedSeats != original.seats) &&
+                editedPlayers.none { it } && editedScores.none { it }
+        } else {
+            dateChanged
+        }
+
+    fun changeDate(millis: Long) {
+        if (!canEdit) return
+        playedAtMillis = millis
+        dateSaveError = false
+    }
+
+    fun checkDateForSave(now: Long): Boolean {
+        dateSaveError = dateChanged && playedAtMillis > now
+        return !dateSaveError
+    }
 
     fun select(seat: Int, player: String) {
         if (!canEdit || candidates.none { it.id == player }) return
@@ -79,7 +107,8 @@ internal class MatchCorrectionState(match: SavedMatch, players: List<Player>) {
         }
     }
 
-    fun request(): MatchCorrection = MatchCorrection(original, confirmedSeats)
+    fun request(): MatchCorrection =
+        MatchCorrection(original, if (seatsChanged) confirmedSeats else original.seats, playedAtMillis)
 
     fun savedSeats(correction: MatchCorrection): List<SavedMatchSeat> =
         correction.seats.map { SavedMatchSeat(it.seat, playersById.getValue(it.playerId), it.score) }

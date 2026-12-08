@@ -39,8 +39,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.datetime.LocalDate
-import kotlinx.datetime.number
 
 @Composable
 internal fun MatchHistoryScreen(state: ChronicleState, scope: CoroutineScope) {
@@ -70,7 +68,7 @@ internal fun MatchHistoryScreen(state: ChronicleState, scope: CoroutineScope) {
 
         if (selected != null && correction != null) {
             CorrectionStatus(correction.state, state, scope)
-            HistoryCorrection(selected, correction, state, scope)
+            HistoryCorrection(correction, state, scope)
         } else if (selected != null) {
             HistoryDetails(selected, state.correctionSaved, state::openCorrection)
         } else {
@@ -195,7 +193,6 @@ private fun HistoryDetails(match: HistoryMatch, correctionSaved: Boolean, onCorr
 
 @Composable
 private fun HistoryCorrection(
-    match: HistoryMatch,
     editor: MatchCorrectionState,
     state: ChronicleState,
     scope: CoroutineScope,
@@ -209,7 +206,12 @@ private fun HistoryCorrection(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("${match.number}半荘目　${match.date.label()} ${match.time}", style = MaterialTheme.typography.titleMedium)
+        Text("${editor.originalNumber}半荘目", style = MaterialTheme.typography.titleMedium)
+        Text(editor.playedAtMillis.matchLocalTime(editor.timeZone).matchDateLabel())
+        TextButton(enabled = editor.canEdit, onClick = {
+            focusManager.clearFocus()
+            state.openDateEditor()
+        }) { Text("日時を変更") }
         ScoreFields(editor.fields, editor.seats, editor.candidates, editor.canEdit, confirmation, editor::select)
         Text("選手を入れ替えても、素点は席に残ります。")
         Button(enabled = editor.canEdit, onClick = {
@@ -218,6 +220,7 @@ private fun HistoryCorrection(
         }) { Text("成績を確認") }
 
         ScoreResults(confirmation)
+        if (editor.dateSaveError) Text(FUTURE_MATCH_DATE, color = MaterialTheme.colorScheme.error)
         Button(enabled = editor.canSave, onClick = {
             focusManager.clearFocus()
             scope.launch { state.saveCorrection() }
@@ -275,5 +278,3 @@ private fun CorrectionStatus(status: CorrectionState, state: ChronicleState, sco
         }
     }
 }
-
-private fun LocalDate.label(): String = "${year}年${month.number}月${day}日"

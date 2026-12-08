@@ -9,6 +9,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -73,6 +74,7 @@ fun App(state: ChronicleState, scope: CoroutineScope) {
                 Screen.HISTORY -> MatchHistoryScreen(state, scope)
                 Screen.STANDINGS -> LeagueStandingsScreen(state, scope)
             }
+            state.dateEditor?.let { editor -> MatchDateDialog(editor, state) }
         }
     }
 }
@@ -131,6 +133,27 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
             }
 
             ScoreResults(visibleConfirmation)
+            if (visibleConfirmation.rows.isNotEmpty()) {
+                val date = state.specifiedDateLabel
+                if (date == null) {
+                    OutlinedButton(enabled = state.canSave, onClick = {
+                        focusManager.clearFocus()
+                        state.openDateEditor()
+                    }) { Text("対局日時を指定") }
+                } else {
+                    Text("対局日時 $date")
+                    FlowRow {
+                        TextButton(enabled = state.canSave, onClick = {
+                            focusManager.clearFocus()
+                            state.openDateEditor()
+                        }) { Text("日時を変更") }
+                        TextButton(enabled = state.canSave, onClick = state::clearSpecifiedDate) {
+                            Text("指定を取り消す")
+                        }
+                    }
+                }
+            }
+            if (state.dateSaveError) Text(FUTURE_MATCH_DATE, color = MaterialTheme.colorScheme.error)
             Button(enabled = state.canSave, onClick = {
                 focusManager.clearFocus()
                 scope.launch { state.save() }

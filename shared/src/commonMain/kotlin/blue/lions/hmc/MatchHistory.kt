@@ -7,6 +7,7 @@ package blue.lions.hmc
 import kotlin.time.Instant
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.number
 import kotlinx.datetime.toLocalDateTime
 
 internal sealed interface HistoryLoad {
@@ -29,26 +30,21 @@ internal data class HistoryMatch(
 
     val leaders: List<String>
         get() = rows.filter { it.place == 1 }.map { it.name }
-
-    fun withSeats(seats: List<SavedMatchSeat>): HistoryMatch {
-        val updated = saved.copy(seats = seats)
-        return copy(saved = updated, rows = updated.resultRows())
-    }
 }
 
 internal fun buildMatchHistory(matches: List<SavedMatch>, timeZone: TimeZone): List<HistoryDay> =
-    matches.sortedWith(compareBy(SavedMatch::savedAtMillis, SavedMatch::id))
-        .map { match -> match to Instant.fromEpochMilliseconds(match.savedAtMillis).toLocalDateTime(timeZone) }
+    matches.sortedWith(compareBy(SavedMatch::playedAtMillis, SavedMatch::id))
+        .map { match -> match to Instant.fromEpochMilliseconds(match.playedAtMillis).toLocalDateTime(timeZone) }
         .groupBy { (_, local) -> local.date }
         .entries.sortedByDescending { it.key }
         .map { (date, entries) ->
             val numbered = entries.mapIndexed { index, (match, local) ->
-                val hour = local.hour.toString().padStart(2, '0')
-                val minute = local.minute.toString().padStart(2, '0')
-                HistoryMatch(match, date, "$hour:$minute", index + 1, match.resultRows())
+                HistoryMatch(match, date, local.hourMinute(), index + 1, match.resultRows())
             }
             HistoryDay(date, numbered.asReversed())
         }
+
+internal fun LocalDate.label(): String = "${year}年${month.number}月${day}日"
 
 private fun SavedMatch.resultRows(): List<ScoreResultRow> {
     check(rule.calculation == M_LEAGUE_CALCULATION)

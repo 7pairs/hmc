@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 
 internal enum class Screen { LOADING, LOAD_FAILED, LEAGUES, LEAGUE_NAME, PLAYERS, PLAYER_NAME, MEMBER_PICKER, SCORES, HISTORY, STANDINGS }
@@ -27,6 +28,8 @@ internal data class ChronicleTaskDraft(
     val saveState: SaveState,
     val leagueId: String?,
     val showingScores: Boolean?,
+    val specifiedPlayedAtMillis: Long? = null,
+    val dateSaveError: Boolean = false,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -92,6 +95,12 @@ class ChronicleState internal constructor(
         private set
     internal var showScoreDiscard by mutableStateOf(false)
         private set
+    internal var dateEditor by mutableStateOf<MatchDateEditor?>(null)
+        private set
+    internal var specifiedPlayedAtMillis by mutableStateOf(draft?.specifiedPlayedAtMillis)
+        private set
+    internal var dateSaveError by mutableStateOf(draft?.dateSaveError ?: false)
+        private set
     private var confirming by mutableStateOf(false)
     private var confirmation by mutableStateOf(draft?.confirmation ?: ScoreConfirmation())
     private var confirmedTexts by mutableStateOf(draft?.confirmedTexts ?: emptyList())
@@ -112,6 +121,8 @@ class ChronicleState internal constructor(
         saveState = saveState,
         leagueId = restoring?.leagueId ?: activeLeague?.id,
         showingScores = if (restoring != null) restoring?.showingScores else screen == Screen.SCORES,
+        specifiedPlayedAtMillis = specifiedPlayedAtMillis,
+        dateSaveError = dateSaveError,
     )
 
     internal val canEdit: Boolean
@@ -145,7 +156,8 @@ class ChronicleState internal constructor(
             leagues = loaded
             val draft = restoring
             val restoreScores = draft?.showingScores ?: (draft != null && (
-                draft.pending != null || draft.seats.any { it != null } || draft.fields.any { it.text.isNotEmpty() }
+                draft.pending != null || draft.seats.any { it != null } || draft.fields.any { it.text.isNotEmpty() } ||
+                    draft.specifiedPlayedAtMillis != null
             ))
             val leagueId = if (draft?.showingScores == null && restoreScores) {
                 draft?.pending?.leagueId ?: INITIAL_LEAGUE_ID
@@ -297,6 +309,10 @@ class ChronicleState internal constructor(
     }
 
     suspend fun back() {
+        if (dateEditor != null) {
+            dismissDateEditor()
+            return
+        }
         if (writingPlayer) return
         when (screen) {
             Screen.STANDINGS -> {
@@ -317,7 +333,9 @@ class ChronicleState internal constructor(
             Screen.SCORES -> {
                 if (showScoreDiscard) return
                 if (!canEdit && saveState != SaveState.CONFLICT) return
-                if (seats.any { it != null } || fields.any { it.text.isNotEmpty() } || saveState == SaveState.CONFLICT) {
+                if (seats.any { it != null } || fields.any { it.text.isNotEmpty() } ||
+                    specifiedPlayedAtMillis != null || saveState == SaveState.CONFLICT
+                ) {
                     showScoreDiscard = true
                 } else {
                     returnToStandings()
@@ -421,14 +439,57 @@ class ChronicleState internal constructor(
     internal fun openCorrection() {
         val match = selectedHistoryMatch ?: return
         if (correction != null) return
+        val timeZone = historyTimeZone()
+        val original = buildMatchHistory(historyRecords(), timeZone)
+            .flatMap { it.matches }.first { it.id == match.id }
         correctionSaved = false
         matchEditorSequence++
-        correction = MatchCorrectionState(match.saved, players)
+        correction = MatchCorrectionState(original, players, timeZone)
+    }
+
+    private fun historyRecords(): List<SavedMatch> =
+        (history as HistoryLoad.Ready).days.flatMap { day -> day.matches.map { it.saved } }
+
+    internal val specifiedDateLabel: String?
+        get() = specifiedPlayedAtMillis?.matchLocalTime(historyTimeZone())?.matchDateLabel()
+
+    internal fun openDateEditor() {
+        if (dateEditor != null) return
+        val editor = correction
+        if (editor != null) {
+            if (editor.canEdit) dateEditor = MatchDateEditor(editor.timeZone, editor.playedAtMillis, true)
+        } else if (canSave) {
+            val specified = specifiedPlayedAtMillis
+            dateEditor = MatchDateEditor(historyTimeZone(), specified ?: now(), specified != null)
+        }
+    }
+
+    internal fun dismissDateEditor() {
+        dateEditor = null
+    }
+
+    internal fun applyDate(date: LocalDate?, hour: String, minute: String) {
+        val millis = dateEditor?.apply(date, hour, minute, now()) ?: return
+        val editor = correction
+        if (editor != null) {
+            editor.changeDate(millis)
+        } else {
+            specifiedPlayedAtMillis = millis
+            dateSaveError = false
+        }
+        dismissDateEditor()
+    }
+
+    internal fun clearSpecifiedDate() {
+        if (!canSave || dateEditor != null) return
+        specifiedPlayedAtMillis = null
+        dateSaveError = false
     }
 
     internal suspend fun saveCorrection() {
         val editor = correction ?: return
-        if (!editor.canSave) return
+        if (dateEditor != null || !editor.canSave) return
+        if (editor.dateChanged && !editor.checkDateForSave(now())) return
         val request = editor.request()
         editor.pending = request
         editor.state = CorrectionState.SAVING
@@ -447,16 +508,15 @@ class ChronicleState internal constructor(
         if (result != CorrectionResult.UNKNOWN) editor.pending = null
         when (result) {
             CorrectionResult.SAVED -> {
-                val updated = checkNotNull(selectedHistoryMatch).withSeats(editor.savedSeats(request))
-                val ready = history as HistoryLoad.Ready
-                history = HistoryLoad.Ready(ready.days.map { day ->
-                    if (day.date == updated.date) {
-                        day.copy(matches = day.matches.map { if (it.id == updated.id) updated else it })
+                val days = buildMatchHistory(historyRecords().map { match ->
+                    if (match.id == request.original.id) {
+                        match.copy(playedAtMillis = request.playedAtMillis, seats = editor.savedSeats(request))
                     } else {
-                        day
+                        match
                     }
-                })
-                selectedHistoryMatch = updated
+                }, editor.timeZone)
+                history = HistoryLoad.Ready(days)
+                selectedHistoryMatch = days.flatMap { it.matches }.first { it.id == request.original.id }
                 correctionSaved = true
                 correction = null
             }
@@ -600,14 +660,20 @@ class ChronicleState internal constructor(
     }
 
     internal suspend fun save() {
-        if (!canSave) return
+        if (!canSave || dateEditor != null) return
         val previous = pending
+        val specified = specifiedPlayedAtMillis
+        val current = if (previous == null || specified != null) now() else previous.savedAtMillis
+        dateSaveError = specified != null && specified > current
+        if (dateSaveError) return
+        val savedAt = previous?.savedAtMillis ?: current
         val record = MatchRecord(
             id = previous?.id ?: newId(),
-            savedAtMillis = previous?.savedAtMillis ?: now(),
+            savedAtMillis = savedAt,
             leagueId = previous?.leagueId ?: checkNotNull(activeLeague).id,
             ruleId = checkNotNull(confirmedRuleId),
             seats = confirmedSeats,
+            playedAtMillis = specified ?: savedAt,
         )
         pending = record
         saveState = SaveState.WORKING
@@ -645,6 +711,9 @@ class ChronicleState internal constructor(
         confirmedRuleId = null
         confirmedSeats = emptyList()
         pending = null
+        specifiedPlayedAtMillis = null
+        dateEditor = null
+        dateSaveError = false
         showScoreDiscard = false
         saveState = SaveState.IDLE
     }

@@ -30,6 +30,8 @@ fun ChronicleState.saveAndroidTaskState(): Bundle {
         putString("saveState", draft.saveState.name)
         putString("leagueId", draft.leagueId)
         draft.showingScores?.let { putBoolean("showingScores", it) }
+        draft.specifiedPlayedAtMillis?.let { putLong("specifiedPlayedAtMillis", it) }
+        putBoolean("dateSaveError", draft.dateSaveError)
     }
 }
 
@@ -47,6 +49,8 @@ internal fun Bundle.toChronicleTaskDraft(): ChronicleTaskDraft {
         saveState = SaveState.valueOf(checkNotNull(getString("saveState"))),
         leagueId = getString("leagueId"),
         showingScores = if (containsKey("showingScores")) getBoolean("showingScores") else null,
+        specifiedPlayedAtMillis = if (containsKey("specifiedPlayedAtMillis")) getLong("specifiedPlayedAtMillis") else null,
+        dateSaveError = getBoolean("dateSaveError"),
     )
 }
 
@@ -81,6 +85,7 @@ private fun Bundle.toConfirmation() = ScoreConfirmation(
 private fun MatchRecord.toBundle(): Bundle = Bundle().apply {
     putString("id", id)
     putLong("savedAtMillis", savedAtMillis)
+    putLong("playedAtMillis", playedAtMillis)
     putString("leagueId", leagueId)
     putString("ruleId", ruleId)
     putParcelableArrayList("seats", ArrayList(seats.map(SeatScore::toBundle)))
@@ -92,6 +97,7 @@ private fun Bundle.toMatch() = MatchRecord(
     leagueId = checkNotNull(getString("leagueId")),
     ruleId = checkNotNull(getString("ruleId")),
     seats = seatScores("seats"),
+    playedAtMillis = getLong("playedAtMillis", getLong("savedAtMillis")),
 )
 
 private fun SeatScore.toBundle(): Bundle = Bundle().apply {

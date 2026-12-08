@@ -11,6 +11,13 @@ import kotlin.test.Test
 
 class AndroidChroniclePersistenceTest {
     @Test
+    fun migratesVersionOne() = exercise { migratesTheVersionOneRecordsWithoutChangingTheirHistory() }
+
+    @Test
+    fun comparesPlayedAtAndRollsBackACombinedCorrection() =
+        exercise { comparesPlayedAtAndRollsBackACombinedCorrection() }
+
+    @Test
     fun roundTrip() = exercise { roundTrip() }
 
     @Test
@@ -40,7 +47,8 @@ class AndroidChroniclePersistenceTest {
         val directory = File(context.cacheDir, "chronicle-test-${kotlin.uuid.Uuid.random()}")
         check(directory.mkdir())
         try {
-            ChroniclePersistenceChecks { openAndroidChronicle(File(directory, CHRONICLE_FILENAME).absolutePath, context) }.test()
+            val path = File(directory, CHRONICLE_FILENAME).absolutePath
+            ChroniclePersistenceChecks(path) { openAndroidChronicle(path, context) }.test()
         } finally {
             directory.deleteRecursively()
         }
