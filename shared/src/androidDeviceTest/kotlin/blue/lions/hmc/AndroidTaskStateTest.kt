@@ -4,6 +4,7 @@
 
 package blue.lions.hmc
 
+import android.os.Bundle
 import android.os.Parcel
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.text.TextRange
@@ -19,10 +20,53 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.uuid.Uuid
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
 
 class AndroidTaskStateTest {
+    @Test
+    fun restoresTheDateSaveErrorAndDefaultsToNoErrorForAnOldBundle() = runBlocking {
+        val repository = TaskRepository()
+        var now = 42L
+        val original = ChronicleState(
+            repository, { error("should not allocate a record ID") }, { now }, historyTimeZone = { TimeZone.UTC },
+        )
+        original.fillAndConfirm()
+        original.specifyEpoch()
+        now = -1L
+        original.save()
+        assertTrue(original.dateSaveError)
+        assertTrue(repository.saves.isEmpty())
+
+        val restored = repository.restore(original)
+        assertTrue(restored.dateSaveError)
+        assertEquals(original.specifiedPlayedAtMillis, restored.specifiedPlayedAtMillis)
+        assertEquals(original.visibleConfirmation, restored.visibleConfirmation)
+
+        val oldDraft = original.parcelledDraft { it.remove("dateSaveError") }
+        val old = ChronicleState(repository, { error("should not save") }, { now }, oldDraft)
+        old.loadLeagues()
+        assertFalse(old.dateSaveError)
+    }
+
+    @Test
+    fun restoresTheSelectedDateBeforeSaving() = runBlocking {
+        val repository = TaskRepository()
+        val original = ChronicleState(repository, { error("not saving yet") }, { 42L }, historyTimeZone = { TimeZone.UTC })
+        original.fillAndConfirm()
+        original.specifyEpoch()
+        val restored = ChronicleState(repository, { "after-restore" }, { 71L }, original.parcelledDraft())
+        restored.loadLeagues()
+        assertEquals(0L, restored.specifiedPlayedAtMillis)
+        restored.save()
+        val request = repository.saves.single()
+        assertEquals(0L, request.playedAtMillis)
+        assertEquals(71L, request.savedAtMillis)
+    }
+
     @Test
     fun restoresConfirmationAndCursorOnlyWhenATaskDraftExists() = runBlocking {
         val repository = TaskRepository()
@@ -132,7 +176,17 @@ class AndroidTaskStateTest {
         }
     }
 
-    private suspend fun checkInterruptedTask(interrupted: SaveState, committed: Boolean) = coroutineScope {
+    @Test
+    fun aLegacyPendingRequestUsesItsSavedAtForThePlayedAt() = runBlocking {
+        checkInterruptedTask(SaveState.WORKING, committed = true, legacy = true)
+        checkInterruptedTask(SaveState.WORKING, committed = false, legacy = true)
+    }
+
+    private suspend fun checkInterruptedTask(
+        interrupted: SaveState,
+        committed: Boolean,
+        legacy: Boolean = false,
+    ) = coroutineScope {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.cacheDir, "restore-" + Uuid.random())
         check(directory.mkdir())
@@ -168,21 +222,26 @@ class AndroidTaskStateTest {
                         return repository.reconcile(record)
                     }
                 }
-                val original = ChronicleState(interruptedRepository, { "restored-match" }, { 42L })
+                val original = ChronicleState(
+                    interruptedRepository, { "restored-match" }, { 42L }, historyTimeZone = { TimeZone.UTC },
+                )
                 original.fillAndConfirm()
+                if (!legacy) original.specifyEpoch()
                 val operation = launch {
                     original.save()
                     if (interrupted == SaveState.CHECKING) original.reconcile()
                 }
                 val originalRequest = withTimeout(5_000) { entered.await() }
                 assertEquals(interrupted, original.saveState)
-                val snapshot = original.parcelledDraft()
+                val snapshot = original.parcelledDraft { bundle ->
+                    if (legacy) bundle.getBundle("pending")?.remove("playedAtMillis")
+                }
                 operation.cancelAndJoin()
                 Triple(snapshot, originalRequest, repository.history(INITIAL_LEAGUE_ID))
             }
             withDatabase(openAndroidChronicle(path, context)) { database ->
                 val repository = RoomChronicleRepository(database)
-                val restored = ChronicleState(repository, { error("new ID") }, { error("new timestamp") }, draft)
+                val restored = ChronicleState(repository, { error("new ID") }, { 99L }, draft)
                 restored.loadLeagues()
                 assertEquals("other", restored.activeLeague?.id)
                 assertEquals(SaveState.UNKNOWN, restored.saveState)
@@ -199,6 +258,7 @@ class AndroidTaskStateTest {
                     assertEquals(SaveState.SAVED, restored.saveState)
                 }
                 assertEquals(listOf(request.id), repository.history("other").map { it.id })
+                assertEquals(if (legacy) request.savedAtMillis else 0L, repository.history("other").single().playedAtMillis)
                 assertEquals(SaveResult.SAVED, repository.reconcile(request))
                 assertEquals(initialHistory, repository.history(INITIAL_LEAGUE_ID))
             }
@@ -223,6 +283,13 @@ class AndroidTaskStateTest {
             fields[i].setTextAndPlaceCursorAtEnd(score)
         }
         confirm()
+    }
+
+    private fun ChronicleState.specifyEpoch() {
+        openDateEditor()
+        applyDate(LocalDate(1970, 1, 1), "00", "00")
+        assertNull(dateEditor)
+        assertEquals(0L, specifiedPlayedAtMillis)
     }
 
     private class TaskRepository : ChronicleRepository {
@@ -269,10 +336,10 @@ class AndroidTaskStateTest {
     }
 }
 
-private fun ChronicleState.parcelledDraft(): ChronicleTaskDraft {
+private fun ChronicleState.parcelledDraft(editBundle: (Bundle) -> Unit = {}): ChronicleTaskDraft {
     val parcel = Parcel.obtain()
     return try {
-        parcel.writeBundle(saveAndroidTaskState())
+        parcel.writeBundle(saveAndroidTaskState().also(editBundle))
         parcel.setDataPosition(0)
         checkNotNull(parcel.readBundle()).toChronicleTaskDraft()
     } finally {

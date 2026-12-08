@@ -37,9 +37,26 @@ class MatchHistoryTest {
     }
 
     @Test
+    fun usesPlayedAtForBothTheDateAndTheNumber() {
+        val earlier = saved("earlier", "2026-12-07T03:00:00Z").copy(
+            playedAtMillis = Instant.parse("2026-12-06T10:31:00Z").toEpochMilliseconds(),
+        )
+        val later = saved("later", "2026-12-07T02:00:00Z").copy(
+            playedAtMillis = Instant.parse("2026-12-06T12:43:00Z").toEpochMilliseconds(),
+        )
+        val day = buildMatchHistory(listOf(later, earlier), tokyo).single()
+        assertEquals(LocalDate(2026, 12, 6), day.date)
+        assertEquals(listOf("later" to 2, "earlier" to 1), day.matches.map { it.id to it.number })
+        assertEquals("21:43", day.matches.first().time)
+    }
+
+    @Test
     fun identicalTimestampsAreNumberedInIdOrder() {
         val time = "2026-11-28T14:59:00Z"
-        val matches = listOf(saved("b", time), saved("a", time))
+        val matches = listOf(
+            saved("b", time),
+            saved("a", time).let { it.copy(savedAtMillis = it.savedAtMillis + 60_000L) },
+        )
         val chronology = buildMatchHistory(matches, tokyo)
         assertEquals(chronology, buildMatchHistory(matches.reversed(), tokyo))
         assertEquals(listOf("b" to 2, "a" to 1), chronology.single().matches.map { it.id to it.number })

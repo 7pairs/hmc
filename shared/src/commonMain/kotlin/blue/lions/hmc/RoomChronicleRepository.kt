@@ -103,6 +103,7 @@ internal class RoomChronicleRepository(
                     SavedMatchSeat(Seat.valueOf(row.seat), Player(row.playerId, row.playerName), row.score)
                 },
                 first.leagueId,
+                first.playedAtMillis,
             )
         }
 
@@ -134,13 +135,21 @@ internal class RoomChronicleRepository(
 
     override suspend fun correct(correction: MatchCorrection): CorrectionResult = try {
         val original = correction.original
+        val updated = correction.updatedRecord()
         val result = database.useWriterConnection { connection ->
             connection.immediateTransaction {
                 if (compareRecord(original) != SaveResult.SAVED) return@immediateTransaction CorrectionResult.CONFLICT
-                if (!validSeats(original.leagueId, correction.seats)) return@immediateTransaction CorrectionResult.RETRY
-                val updated = original.copy(seats = correction.seats.sortedBy { it.seat })
-                dao.deleteSeats(original.id)
-                dao.insertSeats(updated.seatEntities())
+                val seatsChanged = updated.seats != original.seats.sortedBy { it.seat }
+                if (seatsChanged && !validSeats(original.leagueId, updated.seats)) {
+                    return@immediateTransaction CorrectionResult.RETRY
+                }
+                if (updated.playedAtMillis != original.playedAtMillis) {
+                    dao.updatePlayedAt(original.id, updated.playedAtMillis)
+                }
+                if (seatsChanged) {
+                    dao.deleteSeats(original.id)
+                    dao.insertSeats(updated.seatEntities())
+                }
                 CorrectionResult.SAVED
             }
         }
@@ -155,14 +164,14 @@ internal class RoomChronicleRepository(
         database.useReaderConnection { connection ->
             connection.deferredTransaction {
                 val original = correction.original
-                if (dao.match(original.id) != original.matchEntity()) {
-                    return@deferredTransaction CorrectionResult.CONFLICT
-                }
+                val match = dao.match(original.id) ?: return@deferredTransaction CorrectionResult.CONFLICT
                 val seats = dao.seats(original.id).sortedBy { it.seat }
-                val updated = original.copy(seats = correction.seats)
-                when (seats) {
-                    updated.seatEntities().sortedBy { it.seat } -> CorrectionResult.SAVED
-                    original.seatEntities().sortedBy { it.seat } -> CorrectionResult.RETRY
+                val updated = correction.updatedRecord()
+                when {
+                    match == updated.matchEntity() && seats == updated.seatEntities().sortedBy { it.seat } ->
+                        CorrectionResult.SAVED
+                    match == original.matchEntity() && seats == original.seatEntities().sortedBy { it.seat } ->
+                        CorrectionResult.RETRY
                     else -> CorrectionResult.CONFLICT
                 }
             }
@@ -191,7 +200,12 @@ internal class RoomChronicleRepository(
         }
     }
 
-    private fun MatchRecord.matchEntity() = MatchEntity(id, savedAtMillis, leagueId, ruleId)
+    private fun MatchCorrection.updatedRecord() = original.copy(
+        playedAtMillis = playedAtMillis,
+        seats = seats.sortedBy { it.seat },
+    )
+
+    private fun MatchRecord.matchEntity() = MatchEntity(id, savedAtMillis, leagueId, ruleId, playedAtMillis)
 
     private fun MatchRecord.seatEntities() = seats.map { SeatEntity(id, it.seat.name, it.playerId, it.score) }
 

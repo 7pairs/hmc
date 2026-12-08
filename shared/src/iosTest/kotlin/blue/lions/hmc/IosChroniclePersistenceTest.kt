@@ -13,6 +13,13 @@ import platform.Foundation.NSTemporaryDirectory
 
 class IosChroniclePersistenceTest {
     @Test
+    fun migratesVersionOne() = exercise { migratesTheVersionOneRecordsWithoutChangingTheirHistory() }
+
+    @Test
+    fun comparesPlayedAtAndRollsBackACombinedCorrection() =
+        exercise { comparesPlayedAtAndRollsBackACombinedCorrection() }
+
+    @Test
     fun roundTrip() = exercise { roundTrip() }
 
     @Test
@@ -43,7 +50,8 @@ class IosChroniclePersistenceTest {
         val files = NSFileManager.defaultManager
         check(files.createDirectoryAtPath(directory, withIntermediateDirectories = false, attributes = null, error = null))
         try {
-            ChroniclePersistenceChecks { openIosChronicle("$directory/$CHRONICLE_FILENAME") }.test()
+            val path = "$directory/$CHRONICLE_FILENAME"
+            ChroniclePersistenceChecks(path) { openIosChronicle(path) }.test()
         } finally {
             files.removeItemAtPath(directory, error = null)
         }

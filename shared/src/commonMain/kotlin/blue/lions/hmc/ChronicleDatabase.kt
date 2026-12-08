@@ -4,6 +4,7 @@
 
 package blue.lions.hmc
 
+import androidx.room.ColumnInfo
 import androidx.room.ConstructedBy
 import androidx.room.Dao
 import androidx.room.Database
@@ -16,6 +17,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.RoomDatabaseConstructor
+import androidx.room.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
@@ -69,6 +71,7 @@ internal data class MatchEntity(
     val savedAtMillis: Long,
     val leagueId: String,
     val ruleId: String,
+    @ColumnInfo(defaultValue = "0") val playedAtMillis: Long = savedAtMillis,
 )
 
 @Entity(
@@ -86,6 +89,7 @@ internal data class MatchHistoryRow(
     val matchId: String,
     val leagueId: String,
     val savedAtMillis: Long,
+    val playedAtMillis: Long,
     @Embedded val rule: RuleEntity,
     val seat: String,
     val playerId: String,
@@ -144,7 +148,7 @@ internal interface ChronicleDao {
 
     @Query(
         """
-        SELECT matches.id AS matchId, matches.leagueId, matches.savedAtMillis, rules.*,
+        SELECT matches.id AS matchId, matches.leagueId, matches.savedAtMillis, matches.playedAtMillis, rules.*,
                match_seats.seat, match_seats.playerId, players.name AS playerName, match_seats.score
         FROM matches
         JOIN rules ON rules.id = matches.ruleId
@@ -160,6 +164,9 @@ internal interface ChronicleDao {
 
     @Query("SELECT * FROM matches WHERE id = :id")
     suspend fun match(id: String): MatchEntity?
+
+    @Query("UPDATE matches SET playedAtMillis = :playedAtMillis WHERE id = :id")
+    suspend fun updatePlayedAt(id: String, playedAtMillis: Long)
 
     @Query("SELECT * FROM match_seats WHERE matchId = :id")
     suspend fun seats(id: String): List<SeatEntity>
@@ -179,7 +186,7 @@ internal interface ChronicleDao {
         PlayerEntity::class, RuleEntity::class, LeagueEntity::class,
         LeagueMemberEntity::class, MatchEntity::class, SeatEntity::class,
     ],
-    version = 1,
+    version = 2,
 )
 @ConstructedBy(ChronicleDatabaseConstructor::class)
 internal abstract class ChronicleDatabase : RoomDatabase() {
@@ -191,9 +198,17 @@ internal expect object ChronicleDatabaseConstructor : RoomDatabaseConstructor<Ch
     override fun initialize(): ChronicleDatabase
 }
 
+private val addPlayedAt = object : Migration(1, 2) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE matches ADD COLUMN playedAtMillis INTEGER NOT NULL DEFAULT 0")
+        connection.execSQL("UPDATE matches SET playedAtMillis = savedAtMillis")
+    }
+}
+
 internal fun openChronicle(builder: RoomDatabase.Builder<ChronicleDatabase>): ChronicleDatabase =
     builder
         .setDriver(BundledSQLiteDriver())
+        .addMigrations(addPlayedAt)
         .addCallback(object : RoomDatabase.Callback() {
             override fun onCreate(connection: SQLiteConnection) {
                 connection.execSQL(
