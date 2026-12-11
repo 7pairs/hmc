@@ -45,7 +45,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -183,6 +182,8 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
     }
 }
 
+internal expect val scoreKeyboardOptions: KeyboardOptions
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ScoreFields(
@@ -216,7 +217,7 @@ internal fun ScoreFields(
                     },
                     isError = error != null,
                     inputTransformation = scoreInputTransformation,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberSigned),
+                    keyboardOptions = scoreKeyboardOptions,
                     lineLimits = TextFieldLineLimits.SingleLine,
                 )
             }
