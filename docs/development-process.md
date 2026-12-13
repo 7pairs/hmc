@@ -77,6 +77,17 @@ CodeRabbitの指摘は、修正内容や会話での説明をもとにCodeRabbit
 
 リリース用ブランチを作成する前に、対象となる `develop` のコミットでAndroidとiOSのビルドと自動テストをCIで実行する。主要操作は同じコミットを使って両OSで手動確認する。たとえば素点を入力し、リーグ順位への反映を確認する。確認する操作はリリース内容に合わせて決める。繰り返す手動確認に負担を感じたら二人で自動化を検討する。
 
+### テストメソッドの命名
+
+テストメソッド名を付けるときは、テストが確かめる振る舞いを正確に伝えることを優先する。期待する振る舞いを自然な英語で表し、その意味を理解するために必要な前提や操作を添える。条件を説明するのに自然なときは `when` を使う。たとえば `splits first and second place points between players tied for first` の `players tied for first` は、首位が同点という条件を示している。（参照：[MatchResultsTest](../shared/src/commonTest/kotlin/blue/lions/hmc/MatchResultsTest.kt)）
+
+共通テストではカンマを含まない英文をバッククォートで囲む。Android端末テストとiOS固有テストでは lowerCamelCase で表す。
+
+| テストの種類 | メソッド宣言の例 |
+| --- | --- |
+| 共通テスト | ``fun `reports a total error when scores do not add up to 100000`()`` |
+| Android端末テスト・iOS固有テスト | `fun reportsATotalErrorWhenScoresDoNotAddUpTo100000()` |
+
 ## リリース
 
 `prepare/<タグ名>` のPRでアプリのバージョンを更新し、ルートの `CHANGELOG.md` の先頭に `## <タグ名>` の節を追加する。アプリのバージョンにはタグ先頭の `v` を含めない。更新するファイルはAndroidとiOSのプロジェクト構成が決まった段階で定める。日本語のリリースノートは `yomiyasu` で整えてからレビューに出す。変更履歴が長くなり目的のバージョンを探しづらくなったら分割を検討する。
