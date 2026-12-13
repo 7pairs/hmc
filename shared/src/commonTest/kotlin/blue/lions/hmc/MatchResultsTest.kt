@@ -11,6 +11,49 @@ class MatchResultsTest {
     private val mLeaguePoints = PlacementPoints(50, 10, -10, -30)
 
     @Test
+    fun saikouisenKeepsUnallocatedDepositsOutOfPlayerResults() {
+        val result = calculateMatchResults(
+            RawScores(45_000, 34_000, 27_000, 13_000),
+            PlacementPoints(30, 10, -10, -30),
+            MatchCalculation.SAIKOUISEN,
+            deposits = 1,
+        )
+        assertEquals(
+            MatchResult.Success(listOf(PlayerResult(1, 450), PlayerResult(2, 140), PlayerResult(3, -130), PlayerResult(4, -470))),
+            result,
+        )
+    }
+
+    @Test
+    fun saikouisenSplitsRankPointsAndAcceptsZeroDeposits() {
+        val result = calculateMatchResults(
+            RawScores(40_000, 25_000, 40_000, 15_000),
+            PlacementPoints(30, 10, -10, -30),
+            MatchCalculation.SAIKOUISEN,
+            deposits = 0,
+        )
+        assertEquals(
+            MatchResult.Success(listOf(PlayerResult(1, 300), PlayerResult(3, -150), PlayerResult(1, 300), PlayerResult(4, -450))),
+            result,
+        )
+    }
+
+    @Test
+    fun saikouisenValidatesScoresDepositsAndTiesInOrder() {
+        val points = PlacementPoints(30, 10, -10, -30)
+        fun assertReason(reason: MatchFailureReason, scores: RawScores, deposits: Int?) {
+            assertEquals(MatchResult.Failure(reason), calculateMatchResults(scores, points, MatchCalculation.SAIKOUISEN, deposits))
+        }
+
+        val tied = RawScores(30_000, 30_000, 30_000, 29_000)
+        assertReason(MatchFailureReason.INVALID_SCORE_INCREMENT, tied.copy(first = 30_001), -1)
+        assertReason(MatchFailureReason.INVALID_DEPOSIT_COUNT, tied, null)
+        assertReason(MatchFailureReason.INVALID_DEPOSIT_COUNT, tied, -1)
+        assertReason(MatchFailureReason.INVALID_SCORE_TOTAL, tied, Int.MAX_VALUE)
+        assertReason(MatchFailureReason.UNSUPPORTED_TIE, tied, 1)
+    }
+
+    @Test
     fun `returns all results in input order even with a negative score`() {
         assertResults(
             RawScores(20_100, 50_000, -1_100, 31_000),

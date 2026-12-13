@@ -21,7 +21,8 @@ internal class MatchCorrectionState(
 ) {
     val originalNumber = match.number
     private val ordered = match.saved.seats.sortedBy { it.seat }
-    private val rule = match.saved.rule
+    val rule = match.saved.rule
+    private val originalDeposit = match.saved.remainingDeposits?.toString()
     private val original = MatchRecord(
         match.id, match.saved.savedAtMillis, match.saved.leagueId, rule.id,
         ordered.map { SeatScore(it.seat, it.player.id, it.score) },
@@ -32,6 +33,8 @@ internal class MatchCorrectionState(
     private val names = playersById.mapValues { (_, player) -> player.name }
 
     val fields = ordered.map { TextFieldState(it.score.toString()) }
+    var depositText by mutableStateOf(originalDeposit)
+        private set
     var seats by mutableStateOf(ordered.map { it.player.id })
         private set
     var state by mutableStateOf(CorrectionState.EDITING)
@@ -46,6 +49,7 @@ internal class MatchCorrectionState(
     private var confirmedTexts by mutableStateOf(ordered.map { it.score.toString() })
     private var confirmedSeats by mutableStateOf(emptyList<SeatScore>())
     private var editedPlayers by mutableStateOf(List(Seat.entries.size) { false })
+    private var depositEdited by mutableStateOf(false)
 
     val canEdit: Boolean
         get() = !showDiscard && (state == CorrectionState.EDITING || state == CorrectionState.RETRY)
@@ -54,7 +58,7 @@ internal class MatchCorrectionState(
             seats[index] != ordered[index].player.id || fields[index].text.toString() != ordered[index].score.toString()
         }
     val dateChanged: Boolean get() = playedAtMillis != original.playedAtMillis
-    val hasChanges: Boolean get() = dateChanged || seatsChanged
+    val hasChanges: Boolean get() = dateChanged || seatsChanged || depositText != originalDeposit
     private val editedScores: List<Boolean>
         get() = fields.mapIndexed { index, field ->
             field.undoState.canUndo || field.undoState.canRedo || field.text.toString() != confirmedTexts[index]
@@ -62,7 +66,7 @@ internal class MatchCorrectionState(
     val visibleConfirmation: ScoreConfirmation
         get() = confirmation.afterEdits(editedScores, editedPlayers)
     val canSave: Boolean
-        get() = canEdit && if (seatsChanged) {
+        get() = canEdit && !depositEdited && if (seatsChanged || depositText != originalDeposit) {
             confirmedSeats.isNotEmpty() && (dateChanged || confirmedSeats != original.seats) &&
                 editedPlayers.none { it } && editedScores.none { it }
         } else {
@@ -87,6 +91,14 @@ internal class MatchCorrectionState(
         seats = updated
     }
 
+    fun changeDeposit(text: String) {
+        if (!canEdit || depositText == null || text == depositText || !isDepositInput(text)) return
+        depositText = text
+        depositEdited = true
+        confirmedSeats = emptyList()
+        confirmation = visibleConfirmation.copy(rows = emptyList(), calculationError = null, depositError = null)
+    }
+
     fun confirm() {
         if (!canEdit) return
         val scores = fields.map { it.text.toString() }
@@ -94,15 +106,16 @@ internal class MatchCorrectionState(
         confirmedSeats = emptyList()
         editedPlayers = List(Seat.entries.size) { false }
         fields.forEach { it.undoState.clearHistory() }
-        val inputError = confirmScoreFields(scores, seats)
+        val inputError = confirmScoreFields(scores, seats, depositText)
         if (inputError != null) {
             confirmation = inputError
             return
         }
 
         val parsed = scores.map(String::toInt)
-        confirmation = confirmValidScores(parsed, seats, names, rule.points)
+        confirmation = confirmValidScores(parsed, seats, names, rule.points, rule.method, depositText?.toInt())
         if (confirmation.rows.isNotEmpty()) {
+            depositEdited = false
             confirmedSeats = Seat.entries.mapIndexed { index, seat -> SeatScore(seat, seats[index], parsed[index]) }
         }
     }

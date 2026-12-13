@@ -22,6 +22,7 @@ internal data class ScoreConfirmation(
     val calculationError: String? = null,
     val rows: List<ScoreResultRow> = emptyList(),
     val playerErrors: List<String?> = List(scoreSeatNames.size) { null },
+    val depositError: String? = null,
 ) {
     fun afterEdits(
         editedScores: List<Boolean>,
@@ -35,11 +36,15 @@ internal data class ScoreConfirmation(
             fieldErrors = fieldErrors.mapIndexed { index, error -> error.takeUnless { editedScores[index] } },
             calculationError = calculationError.takeUnless { scoresChanged },
             playerErrors = playerErrors.mapIndexed { index, error -> error.takeUnless { editedPlayers[index] } },
+            depositError = depositError,
         )
     }
 }
 
 internal fun isScoreInput(text: CharSequence): Boolean = scoreInputPattern.matches(text)
+internal fun isDepositInput(text: CharSequence): Boolean = text.all { it in '0'..'9' }
+
+private const val INVALID_DEPOSIT = "残り供託は0以上の整数で入力してください。"
 
 internal fun assignPlayer(players: List<String?>, seat: Int, player: String): List<String?> {
     if (players[seat] == player) return players
@@ -50,7 +55,7 @@ internal fun assignPlayer(players: List<String?>, seat: Int, player: String): Li
     }
 }
 
-internal fun confirmScoreFields(inputs: List<String>, players: List<String?>): ScoreConfirmation? {
+internal fun confirmScoreFields(inputs: List<String>, players: List<String?>, deposit: String? = null): ScoreConfirmation? {
     val playerCounts = players.filterNotNull().groupingBy { it }.eachCount()
     val playerErrors = players.map { player ->
         when {
@@ -66,8 +71,14 @@ internal fun confirmScoreFields(inputs: List<String>, players: List<String?>): S
             else -> null
         }
     }
-    if (playerErrors.any { it != null } || fieldErrors.any { it != null }) {
-        return ScoreConfirmation(fieldErrors = fieldErrors, playerErrors = playerErrors)
+    val depositError = when {
+        deposit == null -> null
+        deposit.isEmpty() -> "残り供託の本数を入力してください。残っていない場合は0を入力してください。"
+        !isDepositInput(deposit) || deposit.toIntOrNull() == null -> INVALID_DEPOSIT
+        else -> null
+    }
+    if (playerErrors.any { it != null } || fieldErrors.any { it != null } || depositError != null) {
+        return ScoreConfirmation(fieldErrors = fieldErrors, playerErrors = playerErrors, depositError = depositError)
     }
 
     return null
@@ -78,10 +89,11 @@ internal fun confirmValidScores(
     players: List<String?>,
     names: Map<String, String>,
     points: PlacementPoints,
+    calculation: MatchCalculation = MatchCalculation.M_LEAGUE,
+    deposits: Int? = null,
 ): ScoreConfirmation {
-    val rawScores = RawScores(scores[0], scores[1], scores[2], scores[3])
-    return when (val result = calculateMatchResults(rawScores, points)) {
-        is MatchResult.Failure -> ScoreConfirmation(calculationError = result.reason.message())
+    return when (val result = calculateMatchResults(scores.toRawScores(), points, calculation, deposits)) {
+        is MatchResult.Failure -> ScoreConfirmation(calculationError = result.reason.message(calculation))
         is MatchResult.Success -> ScoreConfirmation(rows = result.players.mapIndexed { index, player ->
             ScoreResultRow(
                 name = names.getValue(checkNotNull(players[index])),
@@ -93,9 +105,13 @@ internal fun confirmValidScores(
     }
 }
 
-private fun MatchFailureReason.message(): String = when (this) {
+private fun MatchFailureReason.message(calculation: MatchCalculation): String = when (this) {
     MatchFailureReason.INVALID_SCORE_INCREMENT -> "素点は100点刻みで入力してください。"
-    MatchFailureReason.INVALID_SCORE_TOTAL -> "4人の素点の合計を${formatScore(EXPECTED_SCORE_TOTAL)}点にしてください。"
+    MatchFailureReason.INVALID_DEPOSIT_COUNT -> INVALID_DEPOSIT
+    MatchFailureReason.INVALID_SCORE_TOTAL -> {
+        val input = if (calculation.keepsDeposits) "4人の素点と残り供託" else "4人の素点"
+        "${input}の合計を${formatScore(calculation.expectedTotal)}点にしてください。"
+    }
     MatchFailureReason.UNSUPPORTED_TIE -> "3人以上が同点の半荘は紙に記録してください。"
 }
 

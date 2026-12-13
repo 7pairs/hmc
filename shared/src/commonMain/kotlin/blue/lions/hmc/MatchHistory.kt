@@ -47,7 +47,6 @@ internal fun buildMatchHistory(matches: List<SavedMatch>, timeZone: TimeZone): L
 internal fun LocalDate.label(): String = "${year}年${month.number}月${day}日"
 
 private fun SavedMatch.resultRows(): List<ScoreResultRow> {
-    check(rule.calculation == M_LEAGUE_CALCULATION)
     val bySeat = seats.associateBy { it.seat }
     val ordered = Seat.entries.map { bySeat.getValue(it) }
     val result = confirmValidScores(
@@ -55,6 +54,8 @@ private fun SavedMatch.resultRows(): List<ScoreResultRow> {
         ordered.map { it.player.id },
         ordered.associate { it.player.id to it.player.name },
         rule.points,
+        rule.method,
+        remainingDeposits,
     )
     check(result.rows.size == Seat.entries.size)
     return result.rows

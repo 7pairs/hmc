@@ -32,6 +32,9 @@ fun ChronicleState.saveAndroidTaskState(): Bundle {
         draft.showingScores?.let { putBoolean("showingScores", it) }
         draft.specifiedPlayedAtMillis?.let { putLong("specifiedPlayedAtMillis", it) }
         putBoolean("dateSaveError", draft.dateSaveError)
+        putString("initialRuleId", draft.initialRuleId)
+        putString("appliedRuleId", draft.appliedRuleId)
+        putString("depositText", draft.depositText)
     }
 }
 
@@ -51,12 +54,16 @@ internal fun Bundle.toChronicleTaskDraft(): ChronicleTaskDraft {
         showingScores = if (containsKey("showingScores")) getBoolean("showingScores") else null,
         specifiedPlayedAtMillis = if (containsKey("specifiedPlayedAtMillis")) getLong("specifiedPlayedAtMillis") else null,
         dateSaveError = getBoolean("dateSaveError"),
+        initialRuleId = getString("initialRuleId"),
+        appliedRuleId = getString("appliedRuleId"),
+        depositText = getString("depositText", "0") ?: "0",
     )
 }
 
 private fun ScoreConfirmation.toBundle(): Bundle = Bundle().apply {
     putStringArrayList("fieldErrors", ArrayList(fieldErrors))
     putString("calculationError", calculationError)
+    putString("depositError", depositError)
     putStringArrayList("playerErrors", ArrayList(playerErrors))
     putParcelableArrayList("rows", ArrayList(rows.map { row ->
         Bundle().apply {
@@ -80,6 +87,7 @@ private fun Bundle.toConfirmation() = ScoreConfirmation(
         )
     },
     playerErrors = checkNotNull(getStringArrayList("playerErrors")),
+    depositError = getString("depositError"),
 )
 
 private fun MatchRecord.toBundle(): Bundle = Bundle().apply {

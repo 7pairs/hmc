@@ -42,19 +42,27 @@ class SaveRecreationCheck internal constructor(private val open: () -> Chronicle
     private var saving: Job? = null
     private var checkingHistory by mutableStateOf(false)
     private val historyCheck by lazy { HistoryScreenCheck(repository) }
+    // Forward each call to the repository for the currently open database.
     private val gatedRepository = object : ChronicleRepository {
-        override suspend fun leagues() = repository.leagues()
         override suspend fun players() = repository.players()
+        override suspend fun leagues() = repository.leagues()
+        override suspend fun writeLeague(id: String, name: String, create: Boolean, ruleId: String) =
+            repository.writeLeague(id, name, create, ruleId)
+        override suspend fun rules() = repository.rules()
+        override suspend fun updateLeagueRule(leagueId: String, ruleId: String) =
+            repository.updateLeagueRule(leagueId, ruleId)
         override suspend fun leaguePlayers(leagueId: String) = repository.leaguePlayers(leagueId)
-        override suspend fun writeLeague(id: String, name: String, create: Boolean) = repository.writeLeague(id, name, create)
-        override suspend fun addMembers(leagueId: String, playerIds: Set<String>) = repository.addMembers(leagueId, playerIds)
-        override suspend fun writePlayer(id: String?, name: String, leagueId: String) = repository.writePlayer(id, name, leagueId)
+        override suspend fun addMembers(leagueId: String, playerIds: Set<String>) =
+            repository.addMembers(leagueId, playerIds)
+        override suspend fun writePlayer(id: String?, name: String, leagueId: String) =
+            repository.writePlayer(id, name, leagueId)
         override suspend fun currentRule(leagueId: String) = repository.currentRule(leagueId)
         override suspend fun history(leagueId: String) = repository.history(leagueId)
         override suspend fun standingsSource(leagueId: String) = repository.standingsSource(leagueId)
         override suspend fun reconcile(record: MatchRecord) = repository.reconcile(record)
         override suspend fun correct(correction: MatchCorrection) = repository.correct(correction)
-        override suspend fun reconcileCorrection(correction: MatchCorrection) = repository.reconcileCorrection(correction)
+        override suspend fun reconcileCorrection(correction: MatchCorrection) =
+            repository.reconcileCorrection(correction)
 
         override suspend fun save(record: MatchRecord): SaveResult {
             attempts++
@@ -178,6 +186,15 @@ class SaveRecreationCheck internal constructor(private val open: () -> Chronicle
     private suspend fun confirmSaved() {
         check(state.saveState == SaveState.SAVED)
         check(state.fields.all { it.text.isEmpty() } && state.seats.all { it == null })
+        val standings = state.standings
+        check(state.isShowingStandings && standings is StandingsLoad.Ready) {
+            "保存後に順位表を読み込めませんでした。"
+        }
+        check(
+            standings.result.matchCount == 1 &&
+                standings.result.rows.size == Seat.entries.size &&
+                standings.result.rows.all { it.appearances == 1 },
+        ) { "保存した半荘が順位表に反映されていません。" }
         reopenAndCheck(1)
         message = if (fail) "確認済み。書き込み失敗後は0件、再試行後は1件。" else "確認済み。保存は1回、記録は1件。"
         finished = true

@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -66,6 +67,7 @@ fun App(state: ChronicleState, scope: CoroutineScope) {
                 }
                 Screen.LEAGUES -> LeagueListScreen(state, scope)
                 Screen.LEAGUE_NAME -> LeagueNameScreen(state, scope)
+                Screen.LEAGUE_RULE -> LeagueRuleScreen(state, scope)
                 Screen.PLAYERS -> LeagueMembersScreen(state, scope)
                 Screen.PLAYER_NAME -> PlayerNameScreen(state, scope)
                 Screen.MEMBER_PICKER -> MemberPickerScreen(state, scope)
@@ -120,13 +122,18 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(checkNotNull(state.activeLeague).name)
+            val rule = checkNotNull(state.appliedRule)
+            RuleSelector("適用ルール", rule, state.rules, state.canEdit, state::selectAppliedRule)
             Text("点単位で入力してください（例 35000、-1100）。")
 
             ScoreFields(state.fields, state.seats, state.players, state.canEdit, visibleConfirmation, state::select)
+            if (rule.method.keepsDeposits) {
+                DepositField(state.depositText, state.canEdit, visibleConfirmation.depositError, state::changeDeposit)
+            }
 
             Button(enabled = state.canEdit, onClick = {
                 focusManager.clearFocus()
-                scope.launch { state.confirm() }
+                state.confirm()
             }) {
                 Text("成績を確認")
             }
@@ -183,6 +190,21 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
 }
 
 internal expect val scoreKeyboardOptions: KeyboardOptions
+
+@Composable
+internal fun DepositField(text: String, enabled: Boolean, error: String?, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = text,
+        onValueChange = onChange,
+        enabled = enabled,
+        label = { Text("残り供託（本）") },
+        isError = error != null,
+        supportingText = if (error == null) null else { { Text(error) } },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -279,6 +301,31 @@ private fun PlayerSelector(
         }
         if (error != null) {
             Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun RuleSelector(
+    label: String,
+    selected: MatchRule,
+    rules: List<MatchRule>,
+    enabled: Boolean,
+    onSelect: (MatchRule) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column {
+        Text(label)
+        Box {
+            OutlinedButton(enabled = enabled, onClick = { expanded = true }) { Text(selected.name) }
+            DropdownMenu(expanded = enabled && expanded, onDismissRequest = { expanded = false }) {
+                rules.forEach { rule ->
+                    DropdownMenuItem(text = { Text(rule.name) }, onClick = {
+                        expanded = false
+                        onSelect(rule)
+                    })
+                }
+            }
         }
     }
 }
@@ -397,8 +444,30 @@ private fun LeagueNameScreen(state: ChronicleState, scope: CoroutineScope) {
             enabled = !state.writingPlayer,
             modifier = Modifier.fillMaxWidth(),
         )
+        if (state.creatingLeague) {
+            RuleSelector("既定ルール", checkNotNull(state.leagueRuleSelection), state.rules, !state.writingPlayer, state::selectLeagueRule)
+        }
         Button(enabled = !state.writingPlayer, onClick = { scope.launch { state.writeLeague(name) } }) {
             Text(if (state.creatingLeague) "作成する" else "変更する")
+        }
+    }
+}
+
+@Composable
+private fun LeagueRuleScreen(state: ChronicleState, scope: CoroutineScope) {
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        TextButton(enabled = !state.writingPlayer, onClick = { scope.launch { state.back() } }) { Text("戻る") }
+        Text("既定ルールを変更", style = MaterialTheme.typography.headlineSmall)
+        Text(checkNotNull(state.activeLeague).name)
+        RuleSelector("既定ルール", checkNotNull(state.leagueRuleSelection), state.rules, !state.writingPlayer, state::selectLeagueRule)
+        if (state.leagueRuleSaveFailed) {
+            Text("既定ルールを保存できませんでした。もう一度お試しください。", color = MaterialTheme.colorScheme.error)
+        }
+        Button(enabled = !state.writingPlayer, onClick = { scope.launch { state.saveLeagueRule() } }) {
+            Text("変更する")
         }
     }
 }

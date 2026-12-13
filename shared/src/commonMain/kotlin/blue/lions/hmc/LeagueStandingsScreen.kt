@@ -6,6 +6,7 @@ package blue.lions.hmc
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -59,15 +60,29 @@ internal fun LeagueStandingsScreen(state: ChronicleState, scope: CoroutineScope)
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text("リーグ順位", style = MaterialTheme.typography.titleMedium)
+                state.defaultRule?.let { Text("既定ルール ${it.name}") }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(enabled = state.canAddMatch, onClick = state::showScores) { Text("半荘を追加") }
-                    OutlinedButton(onClick = { scope.launch { state.openHistory() } }) { Text("半荘履歴") }
+                    OutlinedButton(
+                        enabled = state.canAddMatch && !state.writingPlayer,
+                        onClick = { scope.launch { state.showScores() } },
+                    ) { Text("半荘を追加") }
+                    OutlinedButton(enabled = !state.writingPlayer, onClick = { scope.launch { state.openHistory() } }) {
+                        Text("半荘履歴")
+                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(enabled = state.standings is StandingsLoad.Ready, onClick = state::showPlayers) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = state.standings is StandingsLoad.Ready && !state.writingPlayer, onClick = state::showPlayers) {
                         Text("所属選手")
                     }
-                    TextButton(onClick = { state.openLeagueName(create = false) }) { Text("リーグ名を変更") }
+                    TextButton(enabled = !state.writingPlayer, onClick = { state.openLeagueName(create = false) }) {
+                        Text("リーグ名を変更")
+                    }
+                    TextButton(enabled = state.defaultRule != null && !state.writingPlayer, onClick = state::openLeagueRule) {
+                        Text("既定ルールを変更")
+                    }
+                }
+                if (state.scoreOpenFailed) {
+                    Text("計算ルールを読み込めませんでした。もう一度お試しください。", color = MaterialTheme.colorScheme.error)
                 }
                 if (state.standings is StandingsLoad.Ready && !state.canAddMatch) {
                     Text("「所属選手」から選手を追加し、4人そろうと半荘を追加できます。")

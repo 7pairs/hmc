@@ -12,7 +12,7 @@ import kotlinx.datetime.TimeZone
 
 class MatchHistoryTest {
     private val tokyo = TimeZone.of("Asia/Tokyo")
-    private val standardRule = MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30))
+    private val standardRule = MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30), "Mリーグ")
 
     @Test
     fun groupsByTheLocalDateAndNumbersFromTheOldestMatch() {

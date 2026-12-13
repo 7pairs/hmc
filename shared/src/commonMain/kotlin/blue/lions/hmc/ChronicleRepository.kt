@@ -7,10 +7,19 @@ package blue.lions.hmc
 internal const val INITIAL_LEAGUE_ID = "initial"
 internal const val INITIAL_RULE_ID = "m-league-v1"
 internal const val M_LEAGUE_CALCULATION = "m-league-v1"
+internal const val SAIKOUISEN_CALCULATION = "saikouisen-v1"
+internal const val SAIKOUISEN_RULE_ID = "saikouisen-v1"
 
 internal data class Player(val id: String, val name: String)
 internal data class LeagueSummary(val id: String, val name: String, val memberCount: Int, val matchCount: Int)
-internal data class MatchRule(val id: String, val calculation: String, val points: PlacementPoints)
+internal data class MatchRule(
+    val id: String,
+    val calculation: String,
+    val points: PlacementPoints,
+    val name: String,
+) {
+    val method: MatchCalculation get() = MatchCalculation.entries.first { it.id == calculation }
+}
 internal enum class Seat { EAST, SOUTH, WEST, NORTH }
 internal data class SeatScore(val seat: Seat, val playerId: String, val score: Int)
 internal data class MatchRecord(
@@ -30,7 +39,9 @@ internal data class SavedMatch(
     val seats: List<SavedMatchSeat>,
     val leagueId: String = INITIAL_LEAGUE_ID,
     val playedAtMillis: Long = savedAtMillis,
-)
+) {
+    val remainingDeposits: Int? get() = rule.method.restoreDeposits(seats.map { it.score }.toRawScores())
+}
 internal data class LeagueStandingsSource(val members: List<Player>, val matches: List<SavedMatch>)
 
 internal enum class NameResult { SAVED, EMPTY, DUPLICATE, FAILED }
@@ -45,7 +56,9 @@ internal data class MatchCorrection(
 internal interface ChronicleRepository {
     suspend fun players(): List<Player>
     suspend fun leagues(): List<LeagueSummary>
-    suspend fun writeLeague(id: String, name: String, create: Boolean): NameResult
+    suspend fun writeLeague(id: String, name: String, create: Boolean, ruleId: String = INITIAL_RULE_ID): NameResult
+    suspend fun rules(): List<MatchRule>
+    suspend fun updateLeagueRule(leagueId: String, ruleId: String): Boolean
     suspend fun leaguePlayers(leagueId: String): List<Player>
     suspend fun addMembers(leagueId: String, playerIds: Set<String>): Boolean
     suspend fun writePlayer(id: String?, name: String, leagueId: String = INITIAL_LEAGUE_ID): NameResult

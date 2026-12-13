@@ -175,6 +175,8 @@ private fun HistoryDetails(match: HistoryMatch, correctionSaved: Boolean, onCorr
     ) {
         item {
             Text("${match.date.label()}　${match.number}半荘目　${match.time}", style = MaterialTheme.typography.titleMedium)
+            Text("適用ルール ${match.saved.rule.name}")
+            match.saved.remainingDeposits?.let { Text("残り供託 ${it}本") }
         }
         if (correctionSaved) item { Text("訂正を保存しました") }
         items(Seat.entries, key = { it.name }) { seat ->
@@ -207,13 +209,15 @@ private fun HistoryCorrection(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("${editor.originalNumber}半荘目", style = MaterialTheme.typography.titleMedium)
+        Text("適用ルール ${editor.rule.name}")
         Text(editor.playedAtMillis.matchLocalTime(editor.timeZone).matchDateLabel())
         TextButton(enabled = editor.canEdit, onClick = {
             focusManager.clearFocus()
             state.openDateEditor()
         }) { Text("日時を変更") }
-        ScoreFields(editor.fields, editor.seats, editor.candidates, editor.canEdit, confirmation, editor::select)
         Text("選手を入れ替えても、素点は席に残ります。")
+        ScoreFields(editor.fields, editor.seats, editor.candidates, editor.canEdit, confirmation, editor::select)
+        editor.depositText?.let { DepositField(it, editor.canEdit, confirmation.depositError, editor::changeDeposit) }
         Button(enabled = editor.canEdit, onClick = {
             focusManager.clearFocus()
             editor.confirm()
