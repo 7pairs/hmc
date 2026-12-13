@@ -11,7 +11,7 @@ class MatchResultsTest {
     private val mLeaguePoints = PlacementPoints(50, 10, -10, -30)
 
     @Test
-    fun saikouisenKeepsUnallocatedDepositsOutOfPlayerResults() {
+    fun `excludes unallocated deposits from player results under Saikouisen rules`() {
         val result = calculateMatchResults(
             RawScores(45_000, 34_000, 27_000, 13_000),
             PlacementPoints(30, 10, -10, -30),
@@ -25,7 +25,7 @@ class MatchResultsTest {
     }
 
     @Test
-    fun saikouisenSplitsRankPointsAndAcceptsZeroDeposits() {
+    fun `splits first and second place points under Saikouisen rules when players tie for first without deposits`() {
         val result = calculateMatchResults(
             RawScores(40_000, 25_000, 40_000, 15_000),
             PlacementPoints(30, 10, -10, -30),
@@ -39,7 +39,7 @@ class MatchResultsTest {
     }
 
     @Test
-    fun saikouisenValidatesScoresDepositsAndTiesInOrder() {
+    fun `checks score increments then deposits then the total and finally ties under Saikouisen rules`() {
         val points = PlacementPoints(30, 10, -10, -30)
         fun assertReason(reason: MatchFailureReason, scores: RawScores, deposits: Int?) {
             assertEquals(MatchResult.Failure(reason), calculateMatchResults(scores, points, MatchCalculation.SAIKOUISEN, deposits))

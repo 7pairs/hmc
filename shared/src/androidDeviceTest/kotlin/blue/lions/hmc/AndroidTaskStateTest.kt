@@ -164,7 +164,7 @@ class AndroidTaskStateTest {
     }
 
     @Test
-    fun interruptedSaveIsLookedUpBeforeRetriedWithTheOriginalRequest() = runBlocking {
+    fun retriesTheOriginalSaveAfterTaskRestoreOnlyWhenReconciliationFindsNoRecord() = runBlocking {
         val repository = TaskRepository()
         val original = repository.newState()
         original.fillAndConfirm()
