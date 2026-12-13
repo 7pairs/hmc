@@ -13,7 +13,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 
-internal enum class Screen { LOADING, LOAD_FAILED, LEAGUES, LEAGUE_NAME, PLAYERS, PLAYER_NAME, MEMBER_PICKER, SCORES, HISTORY, STANDINGS }
+internal enum class Screen { LOADING, LOAD_FAILED, LEAGUES, LEAGUE_NAME, LEAGUE_RULE, PLAYERS, PLAYER_NAME, MEMBER_PICKER, SCORES, HISTORY, STANDINGS }
 internal enum class SaveState { IDLE, WORKING, SAVED, FAILED, UNKNOWN, CHECKING, CONFLICT }
 
 internal data class ChronicleTaskDraft(
@@ -30,6 +30,9 @@ internal data class ChronicleTaskDraft(
     val showingScores: Boolean?,
     val specifiedPlayedAtMillis: Long? = null,
     val dateSaveError: Boolean = false,
+    val initialRuleId: String? = null,
+    val appliedRuleId: String? = null,
+    val depositText: String = "0",
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -85,6 +88,21 @@ class ChronicleState internal constructor(
         private set
     internal var creatingLeague by mutableStateOf(false)
         private set
+    internal var rules by mutableStateOf(emptyList<MatchRule>())
+        private set
+    internal var defaultRule by mutableStateOf<MatchRule?>(null)
+        private set
+    internal var leagueRuleSelection by mutableStateOf<MatchRule?>(null)
+        private set
+    internal var leagueRuleSaveFailed by mutableStateOf(false)
+        private set
+    private var initialRuleId = draft?.initialRuleId
+    internal var appliedRule by mutableStateOf<MatchRule?>(null)
+        private set
+    internal var depositText by mutableStateOf(draft?.depositText ?: "0")
+        private set
+    internal var scoreOpenFailed by mutableStateOf(false)
+        private set
     internal var availablePlayers by mutableStateOf<List<Player>?>(null)
         private set
     internal var memberLoadFailed by mutableStateOf(false)
@@ -101,7 +119,6 @@ class ChronicleState internal constructor(
         private set
     internal var dateSaveError by mutableStateOf(draft?.dateSaveError ?: false)
         private set
-    private var confirming by mutableStateOf(false)
     private var confirmation by mutableStateOf(draft?.confirmation ?: ScoreConfirmation())
     private var confirmedTexts by mutableStateOf(draft?.confirmedTexts ?: emptyList())
     private var confirmedSeats by mutableStateOf(draft?.confirmedSeats ?: emptyList())
@@ -112,7 +129,7 @@ class ChronicleState internal constructor(
     internal fun taskDraft(): ChronicleTaskDraft = ChronicleTaskDraft(
         fields = fields,
         seats = seats,
-        confirmation = if (confirming) ScoreConfirmation() else confirmation,
+        confirmation = confirmation,
         confirmedTexts = confirmedTexts,
         confirmedSeats = confirmedSeats,
         confirmedRuleId = confirmedRuleId,
@@ -123,10 +140,13 @@ class ChronicleState internal constructor(
         showingScores = if (restoring != null) restoring?.showingScores else screen == Screen.SCORES,
         specifiedPlayedAtMillis = specifiedPlayedAtMillis,
         dateSaveError = dateSaveError,
+        initialRuleId = initialRuleId,
+        appliedRuleId = appliedRule?.id ?: restoring?.appliedRuleId,
+        depositText = depositText,
     )
 
     internal val canEdit: Boolean
-        get() = !confirming && !showScoreDiscard && when (saveState) {
+        get() = !showScoreDiscard && when (saveState) {
             SaveState.IDLE, SaveState.SAVED, SaveState.FAILED -> true
             else -> false
         }
@@ -153,11 +173,12 @@ class ChronicleState internal constructor(
         var restoredStandings = false
         try {
             val loaded = repository.leagues()
+            rules = repository.rules()
             leagues = loaded
             val draft = restoring
             val restoreScores = draft?.showingScores ?: (draft != null && (
                 draft.pending != null || draft.seats.any { it != null } || draft.fields.any { it.text.isNotEmpty() } ||
-                    draft.specifiedPlayedAtMillis != null
+                    draft.specifiedPlayedAtMillis != null || draft.appliedRuleId != null || draft.depositText != "0"
             ))
             val leagueId = if (draft?.showingScores == null && restoreScores) {
                 draft?.pending?.leagueId ?: INITIAL_LEAGUE_ID
@@ -169,6 +190,11 @@ class ChronicleState internal constructor(
                 ?.takeIf { pendingLeagueId == null || pendingLeagueId == it.id }
             if (restoreScores && league != null) {
                 players = repository.leaguePlayers(league.id)
+                val savedDraft = checkNotNull(draft)
+                initialRuleId = savedDraft.initialRuleId ?: INITIAL_RULE_ID
+                val appliedId = savedDraft.appliedRuleId ?: savedDraft.pending?.ruleId
+                    ?: savedDraft.confirmedRuleId ?: INITIAL_RULE_ID
+                appliedRule = rules.first { it.id == appliedId }
                 activeLeague = league
                 matchEditorSequence++
                 screen = Screen.SCORES
@@ -206,6 +232,7 @@ class ChronicleState internal constructor(
         val source = if (create) Screen.LEAGUES else Screen.STANDINGS
         if (screen != source) return
         creatingLeague = create
+        if (create) leagueRuleSelection = rules.first { it.id == INITIAL_RULE_ID }
         nameResult = null
         screen = Screen.LEAGUE_NAME
     }
@@ -215,13 +242,41 @@ class ChronicleState internal constructor(
         val id = if (creatingLeague) newId() else checkNotNull(activeLeague).id
         writingPlayer = true
         try {
-            nameResult = repository.writeLeague(id, name, creatingLeague)
+            val ruleId = if (creatingLeague) checkNotNull(leagueRuleSelection).id else INITIAL_RULE_ID
+            nameResult = repository.writeLeague(id, name, creatingLeague, ruleId)
             if (nameResult == NameResult.SAVED) {
                 activeLeague = activeLeague?.copy(name = name.trim())
                     ?: LeagueSummary(id, name.trim(), 0, 0)
                 screen = Screen.STANDINGS
                 loadStandings()
             }
+        } finally {
+            writingPlayer = false
+        }
+    }
+
+    internal fun openLeagueRule() {
+        if (screen != Screen.STANDINGS || writingPlayer) return
+        leagueRuleSelection = defaultRule ?: return
+        leagueRuleSaveFailed = false
+        screen = Screen.LEAGUE_RULE
+    }
+
+    internal fun selectLeagueRule(rule: MatchRule) {
+        if (writingPlayer || rule !in rules) return
+        if (screen != Screen.LEAGUE_RULE && !(screen == Screen.LEAGUE_NAME && creatingLeague)) return
+        leagueRuleSelection = rule
+        leagueRuleSaveFailed = false
+    }
+
+    internal suspend fun saveLeagueRule() {
+        if (screen != Screen.LEAGUE_RULE || writingPlayer) return
+        val leagueId = checkNotNull(activeLeague).id
+        val rule = checkNotNull(leagueRuleSelection)
+        writingPlayer = true
+        try {
+            leagueRuleSaveFailed = !repository.updateLeagueRule(leagueId, rule.id)
+            if (!leagueRuleSaveFailed) returnToStandings()
         } finally {
             writingPlayer = false
         }
@@ -242,11 +297,25 @@ class ChronicleState internal constructor(
         screen = Screen.PLAYER_NAME
     }
 
-    internal fun showScores() {
-        if (screen == Screen.STANDINGS && canAddMatch) {
+    internal suspend fun showScores() {
+        if (screen != Screen.STANDINGS || !canAddMatch || writingPlayer) return
+        val league = checkNotNull(activeLeague)
+        writingPlayer = true
+        scoreOpenFailed = false
+        try {
+            val rule = repository.currentRule(league.id)
+            if (screen != Screen.STANDINGS || activeLeague?.id != league.id) return
             resetScore()
+            defaultRule = rule
+            initialRuleId = rule.id
+            appliedRule = rule
             matchEditorSequence++
             screen = Screen.SCORES
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            scoreOpenFailed = true
+        } finally {
+            writingPlayer = false
         }
     }
 
@@ -299,7 +368,7 @@ class ChronicleState internal constructor(
     }
 
     val canUseSystemBack: Boolean
-        get() = screen in setOf(Screen.STANDINGS, Screen.LEAGUE_NAME, Screen.PLAYERS, Screen.PLAYER_NAME, Screen.MEMBER_PICKER, Screen.SCORES, Screen.HISTORY)
+        get() = screen in setOf(Screen.STANDINGS, Screen.LEAGUE_NAME, Screen.LEAGUE_RULE, Screen.PLAYERS, Screen.PLAYER_NAME, Screen.MEMBER_PICKER, Screen.SCORES, Screen.HISTORY)
 
     internal val matchEditorToken: Int
         get() = if (screen == Screen.SCORES || correction != null) matchEditorSequence else 0
@@ -327,14 +396,15 @@ class ChronicleState internal constructor(
             } else {
                 returnToStandings()
             }
-            Screen.PLAYERS -> returnToStandings()
+            Screen.PLAYERS, Screen.LEAGUE_RULE -> returnToStandings()
             Screen.MEMBER_PICKER, Screen.PLAYER_NAME -> screen = Screen.PLAYERS
             Screen.HISTORY -> backFromHistory()
             Screen.SCORES -> {
                 if (showScoreDiscard) return
                 if (!canEdit && saveState != SaveState.CONFLICT) return
                 if (seats.any { it != null } || fields.any { it.text.isNotEmpty() } ||
-                    specifiedPlayedAtMillis != null || saveState == SaveState.CONFLICT
+                    specifiedPlayedAtMillis != null || appliedRule?.id != initialRuleId || depositText != "0" ||
+                    saveState == SaveState.CONFLICT
                 ) {
                     showScoreDiscard = true
                 } else {
@@ -372,10 +442,14 @@ class ChronicleState internal constructor(
         val leagueId = checkNotNull(activeLeague).id
         val request = ++standingsRequest
         standings = StandingsLoad.Loading
+        defaultRule = null
+        scoreOpenFailed = false
         val result = try {
             val source = repository.standingsSource(leagueId)
+            val rule = repository.currentRule(leagueId)
             if (isShowingStandings && request == standingsRequest && activeLeague?.id == leagueId) {
                 players = source.members
+                defaultRule = rule
             }
             StandingsLoad.Ready(calculateLeagueStandings(source))
         } catch (error: Exception) {
@@ -623,39 +697,51 @@ class ChronicleState internal constructor(
         seats = updated
     }
 
-    internal suspend fun confirm() {
-        if (screen != Screen.SCORES || !canEdit) return
-        confirming = true
-        try {
-            val scores = fields.map { it.text.toString() }
-            val names = players.associate { it.id to it.name }
-            val input = confirmScoreFields(scores, seats)
-            confirmedRuleId = null
-            confirmedSeats = emptyList()
-            confirmedTexts = scores
-            editedPlayers = List(Seat.entries.size) { false }
-            fields.forEach { it.undoState.clearHistory() }
-            if (input != null) {
-                confirmation = input
-                return
-            }
+    internal fun selectAppliedRule(rule: MatchRule) {
+        if (screen != Screen.SCORES || !canEdit || rule !in rules || rule == appliedRule) return
+        appliedRule = rule
+        confirmedRuleId = null
+        confirmation = visibleConfirmation.copy(
+            rows = emptyList(),
+            calculationError = null,
+            depositError = null,
+        )
+    }
 
-            val rule = repository.currentRule(checkNotNull(activeLeague).id)
-            check(rule.calculation == M_LEAGUE_CALCULATION)
-            val parsedScores = scores.map(String::toInt)
-            val result = confirmValidScores(parsedScores, seats, names, rule.points)
-            confirmation = result
-            if (result.rows.isNotEmpty()) {
-                confirmedRuleId = rule.id
-                confirmedSeats = Seat.entries.mapIndexed { index, seat ->
-                    SeatScore(seat, checkNotNull(seats[index]), parsedScores[index])
-                }
+    internal fun changeDeposit(text: String) {
+        if (screen != Screen.SCORES || !canEdit || appliedRule?.method?.keepsDeposits != true ||
+            text == depositText || !isDepositInput(text)
+        ) return
+        depositText = text
+        confirmedRuleId = null
+        confirmation = visibleConfirmation.copy(rows = emptyList(), calculationError = null, depositError = null)
+    }
+
+    internal fun confirm() {
+        if (screen != Screen.SCORES || !canEdit) return
+        val scores = fields.map { it.text.toString() }
+        val names = players.associate { it.id to it.name }
+        val rule = checkNotNull(appliedRule)
+        val deposit = depositText.takeIf { rule.method.keepsDeposits }
+        confirmedRuleId = null
+        confirmedSeats = emptyList()
+        confirmedTexts = scores
+        editedPlayers = List(Seat.entries.size) { false }
+        fields.forEach { it.undoState.clearHistory() }
+        val input = confirmScoreFields(scores, seats, deposit)
+        if (input != null) {
+            confirmation = input
+            return
+        }
+
+        val parsedScores = scores.map(String::toInt)
+        val result = confirmValidScores(parsedScores, seats, names, rule.points, rule.method, deposit?.toInt())
+        confirmation = result
+        if (result.rows.isNotEmpty()) {
+            confirmedRuleId = rule.id
+            confirmedSeats = Seat.entries.mapIndexed { index, seat ->
+                SeatScore(seat, checkNotNull(seats[index]), parsedScores[index])
             }
-        } catch (error: Exception) {
-            if (error is CancellationException) throw error
-            confirmation = ScoreConfirmation(calculationError = "計算ルールを読み込めませんでした。もう一度お試しください。")
-        } finally {
-            confirming = false
         }
     }
 
@@ -710,6 +796,9 @@ class ChronicleState internal constructor(
         confirmedTexts = emptyList()
         confirmedRuleId = null
         confirmedSeats = emptyList()
+        initialRuleId = null
+        appliedRule = null
+        depositText = "0"
         pending = null
         specifiedPlayedAtMillis = null
         dateEditor = null

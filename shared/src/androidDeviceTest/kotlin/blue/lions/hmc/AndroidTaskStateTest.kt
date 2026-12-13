@@ -7,6 +7,7 @@ package blue.lions.hmc
 import android.os.Bundle
 import android.os.Parcel
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.room.useWriterConnection
 import androidx.compose.ui.text.TextRange
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -21,12 +22,51 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.uuid.Uuid
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 
 class AndroidTaskStateTest {
+    @Test
+    fun restoresRuleOnlyEditsAndDepositInputAcrossParcelRoundTrips() = runBlocking {
+        val repository = TaskRepository()
+        val original = repository.newState()
+        original.loadLeagues()
+        original.openLeague("other")
+        original.showScores()
+        original.selectAppliedRule(repository.saikouisen)
+
+        val restored = repository.restore(original)
+        assertEquals(Screen.SCORES, restored.screen)
+        assertEquals(repository.saikouisen, restored.appliedRule)
+        restored.back()
+        assertTrue(restored.showScoreDiscard)
+        restored.keepScore()
+        restored.changeDeposit("")
+        restored.confirm()
+        val restoredEmpty = repository.restore(restored)
+        assertEquals("", restoredEmpty.depositText)
+        assertNotNull(restoredEmpty.visibleConfirmation.depositError)
+        restoredEmpty.changeDeposit("1")
+        listOf("45000", "34000", "27000", "13000").forEachIndexed { i, score ->
+            restoredEmpty.select(i, restoredEmpty.players[i].id)
+            restoredEmpty.fields[i].setTextAndPlaceCursorAtEnd(score)
+        }
+        restoredEmpty.confirm()
+        val confirmed = repository.restore(restoredEmpty)
+        assertEquals("1", confirmed.depositText)
+        assertEquals(restoredEmpty.visibleConfirmation, confirmed.visibleConfirmation)
+        assertTrue(confirmed.canSave)
+        confirmed.changeDeposit("2")
+        confirmed.changeDeposit("1")
+        val invalidated = repository.restore(confirmed)
+        assertEquals("1", invalidated.depositText)
+        assertFalse(invalidated.canSave)
+        assertTrue(invalidated.visibleConfirmation.rows.isEmpty())
+    }
+
     @Test
     fun restoresTheDateSaveErrorAndDefaultsToNoErrorForAnOldBundle() = runBlocking {
         val repository = TaskRepository()
@@ -111,6 +151,9 @@ class AndroidTaskStateTest {
         val legacy = original.saveAndroidTaskState().apply {
             remove("leagueId")
             remove("showingScores")
+            remove("initialRuleId")
+            remove("appliedRuleId")
+            remove("depositText")
         }
         val restored = ChronicleState(repository, { error("unexpected ID") }, { error("unexpected time") }, legacy.toChronicleTaskDraft())
         restored.loadLeagues()
@@ -177,7 +220,7 @@ class AndroidTaskStateTest {
     }
 
     @Test
-    fun aLegacyPendingRequestUsesItsSavedAtForThePlayedAt() = runBlocking {
+    fun aLegacyPendingRequestKeepsItsRuleAndSavedAtAfterMigration() = runBlocking {
         checkInterruptedTask(SaveState.WORKING, committed = true, legacy = true)
         checkInterruptedTask(SaveState.WORKING, committed = false, legacy = true)
     }
@@ -198,6 +241,14 @@ class AndroidTaskStateTest {
                 val roster = repository.players()
                 assertEquals(NameResult.SAVED, repository.writeLeague("other", "Other", create = true))
                 assertTrue(repository.addMembers("other", roster.map { it.id }.toSet()))
+                if (legacy) {
+                    database.useWriterConnection { connection ->
+                        connection.usePrepared(
+                            "INSERT INTO rules VALUES ('legacy-other', '旧ルール', '$M_LEAGUE_CALCULATION', 60, 10, -10, -40)",
+                        ) { it.step() }
+                    }
+                    assertTrue(repository.updateLeagueRule("other", "legacy-other"))
+                }
                 val scores = listOf(35000, 40000, 15000, 10000)
                 val initial = MatchRecord(
                     "initial-match", 12L, INITIAL_LEAGUE_ID, INITIAL_RULE_ID,
@@ -225,7 +276,7 @@ class AndroidTaskStateTest {
                 val original = ChronicleState(
                     interruptedRepository, { "restored-match" }, { 42L }, historyTimeZone = { TimeZone.UTC },
                 )
-                original.fillAndConfirm()
+                original.fillAndConfirm(overridesToSaikouisen = !legacy)
                 if (!legacy) original.specifyEpoch()
                 val operation = launch {
                     original.save()
@@ -234,20 +285,46 @@ class AndroidTaskStateTest {
                 val originalRequest = withTimeout(5_000) { entered.await() }
                 assertEquals(interrupted, original.saveState)
                 val snapshot = original.parcelledDraft { bundle ->
-                    if (legacy) bundle.getBundle("pending")?.remove("playedAtMillis")
+                    if (legacy) {
+                        bundle.remove("initialRuleId")
+                        bundle.remove("appliedRuleId")
+                        bundle.remove("depositText")
+                        bundle.getBundle("pending")?.remove("playedAtMillis")
+                    }
                 }
                 operation.cancelAndJoin()
                 Triple(snapshot, originalRequest, repository.history(INITIAL_LEAGUE_ID))
             }
+            if (legacy) recreateLegacyDatabase(path, 1)
             withDatabase(openAndroidChronicle(path, context)) { database ->
                 val repository = RoomChronicleRepository(database)
-                val restored = ChronicleState(repository, { error("new ID") }, { 99L }, draft)
+                if (legacy) assertTrue(repository.updateLeagueRule("other", SAIKOUISEN_RULE_ID))
+                assertTrue(repository.currentRule("other").id != request.ruleId)
+                val lookups = mutableListOf<MatchRecord>()
+                val saves = mutableListOf<MatchRecord>()
+                val recordingRepository = object : ChronicleRepository by repository {
+                    override suspend fun reconcile(record: MatchRecord): SaveResult {
+                        lookups += record
+                        return repository.reconcile(record)
+                    }
+
+                    override suspend fun save(record: MatchRecord): SaveResult {
+                        saves += record
+                        return repository.save(record)
+                    }
+                }
+                val restored = ChronicleState(recordingRepository, { error("new ID") }, { 99L }, draft)
                 restored.loadLeagues()
                 assertEquals("other", restored.activeLeague?.id)
+                assertEquals(if (legacy) "legacy-other" else SAIKOUISEN_RULE_ID, restored.appliedRule?.id)
+                assertEquals(if (legacy) "0" else "1", restored.depositText)
                 assertEquals(SaveState.UNKNOWN, restored.saveState)
                 val expectedCount = if (committed) 1 else 0
                 assertEquals(expectedCount, repository.history("other").size)
+                assertTrue(lookups.isEmpty())
+                assertTrue(saves.isEmpty())
                 restored.reconcile()
+                assertEquals(listOf(request), lookups)
                 assertEquals(expectedCount, repository.history("other").size)
                 assertEquals(initialHistory, repository.history(INITIAL_LEAGUE_ID))
                 if (committed) {
@@ -257,6 +334,7 @@ class AndroidTaskStateTest {
                     restored.save()
                     assertEquals(SaveState.SAVED, restored.saveState)
                 }
+                assertEquals(if (committed) emptyList() else listOf(request), saves)
                 assertEquals(listOf(request.id), repository.history("other").map { it.id })
                 assertEquals(if (legacy) request.savedAtMillis else 0L, repository.history("other").single().playedAtMillis)
                 assertEquals(SaveResult.SAVED, repository.reconcile(request))
@@ -274,11 +352,18 @@ class AndroidTaskStateTest {
             database.close()
         }
 
-    private suspend fun ChronicleState.fillAndConfirm() {
+    private suspend fun ChronicleState.fillAndConfirm(overridesToSaikouisen: Boolean = false) {
         loadLeagues()
         openLeague("other")
         showScores()
-        listOf("20100", "50000", "-1100", "31000").forEachIndexed { i, score ->
+        val scores = if (overridesToSaikouisen) {
+            selectAppliedRule(rules.single { it.id == SAIKOUISEN_RULE_ID })
+            changeDeposit("1")
+            listOf("45000", "34000", "27000", "13000")
+        } else {
+            listOf("20100", "50000", "-1100", "31000")
+        }
+        scores.forEachIndexed { i, score ->
             select(i, players[i].id)
             fields[i].setTextAndPlaceCursorAtEnd(score)
         }
@@ -293,6 +378,7 @@ class AndroidTaskStateTest {
     }
 
     private class TaskRepository : ChronicleRepository {
+        val saikouisen = MatchRule(SAIKOUISEN_RULE_ID, SAIKOUISEN_CALCULATION, PlacementPoints(30, 10, -10, -30), "最高位戦")
         val saves = mutableListOf<MatchRecord>()
         val lookups = mutableListOf<MatchRecord>()
         var saveGate: CompletableDeferred<SaveResult>? = null
@@ -306,11 +392,13 @@ class AndroidTaskStateTest {
             LeagueSummary("other", "Other", 4, 0),
         )
         override suspend fun leaguePlayers(leagueId: String) = players()
-        override suspend fun writeLeague(id: String, name: String, create: Boolean) = error("unexpected league write")
+        override suspend fun writeLeague(id: String, name: String, create: Boolean, ruleId: String) = error("unexpected league write")
+        override suspend fun rules() = listOf(currentRule(INITIAL_LEAGUE_ID), saikouisen)
+        override suspend fun updateLeagueRule(leagueId: String, ruleId: String): Boolean = error("unexpected rule change")
         override suspend fun addMembers(leagueId: String, playerIds: Set<String>) = error("unexpected membership write")
         override suspend fun writePlayer(id: String?, name: String, leagueId: String) = error("unexpected write")
         override suspend fun currentRule(leagueId: String) =
-            MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30))
+            MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30), "Mリーグ")
         override suspend fun history(leagueId: String) = emptyList<SavedMatch>()
         override suspend fun standingsSource(leagueId: String) = LeagueStandingsSource(players(), emptyList())
         override suspend fun correct(correction: MatchCorrection) = error("unexpected correction")

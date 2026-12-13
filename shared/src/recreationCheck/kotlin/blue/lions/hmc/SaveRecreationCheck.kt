@@ -42,20 +42,7 @@ class SaveRecreationCheck internal constructor(private val open: () -> Chronicle
     private var saving: Job? = null
     private var checkingHistory by mutableStateOf(false)
     private val historyCheck by lazy { HistoryScreenCheck(repository) }
-    private val gatedRepository = object : ChronicleRepository {
-        override suspend fun leagues() = repository.leagues()
-        override suspend fun players() = repository.players()
-        override suspend fun leaguePlayers(leagueId: String) = repository.leaguePlayers(leagueId)
-        override suspend fun writeLeague(id: String, name: String, create: Boolean) = repository.writeLeague(id, name, create)
-        override suspend fun addMembers(leagueId: String, playerIds: Set<String>) = repository.addMembers(leagueId, playerIds)
-        override suspend fun writePlayer(id: String?, name: String, leagueId: String) = repository.writePlayer(id, name, leagueId)
-        override suspend fun currentRule(leagueId: String) = repository.currentRule(leagueId)
-        override suspend fun history(leagueId: String) = repository.history(leagueId)
-        override suspend fun standingsSource(leagueId: String) = repository.standingsSource(leagueId)
-        override suspend fun reconcile(record: MatchRecord) = repository.reconcile(record)
-        override suspend fun correct(correction: MatchCorrection) = repository.correct(correction)
-        override suspend fun reconcileCorrection(correction: MatchCorrection) = repository.reconcileCorrection(correction)
-
+    private val gatedRepository = object : ChronicleRepository by repository {
         override suspend fun save(record: MatchRecord): SaveResult {
             attempts++
             if (attempts == 1) {

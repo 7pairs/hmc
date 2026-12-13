@@ -24,7 +24,7 @@ internal class RoomChronicleRepository(
     override suspend fun leaguePlayers(leagueId: String): List<Player> =
         dao.leaguePlayers(leagueId).map { Player(it.id, it.name) }
 
-    override suspend fun writeLeague(id: String, name: String, create: Boolean): NameResult {
+    override suspend fun writeLeague(id: String, name: String, create: Boolean, ruleId: String): NameResult {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return NameResult.EMPTY
         return try {
@@ -32,7 +32,7 @@ internal class RoomChronicleRepository(
                 connection.immediateTransaction {
                     if (dao.otherLeagueWithName(id, trimmed) != null) return@immediateTransaction NameResult.DUPLICATE
                     if (create) {
-                        dao.insertLeague(LeagueEntity(id, trimmed, INITIAL_RULE_ID))
+                        dao.insertLeague(LeagueEntity(id, trimmed, ruleId))
                     } else if (dao.renameLeague(id, trimmed) != 1) {
                         return@immediateTransaction NameResult.FAILED
                     }
@@ -83,6 +83,15 @@ internal class RoomChronicleRepository(
     }
 
     override suspend fun currentRule(leagueId: String): MatchRule = dao.currentRule(leagueId).toMatchRule()
+
+    override suspend fun rules(): List<MatchRule> = dao.rules().map { it.toMatchRule() }
+
+    override suspend fun updateLeagueRule(leagueId: String, ruleId: String): Boolean = try {
+        dao.updateLeagueRule(leagueId, ruleId) == 1
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        false
+    }
 
     override suspend fun standingsSource(leagueId: String): LeagueStandingsSource =
         database.useReaderConnection { connection ->
@@ -210,5 +219,5 @@ internal class RoomChronicleRepository(
     private fun MatchRecord.seatEntities() = seats.map { SeatEntity(id, it.seat.name, it.playerId, it.score) }
 
     private fun RuleEntity.toMatchRule() =
-        MatchRule(id, calculation, PlacementPoints(first, second, third, fourth))
+        MatchRule(id, calculation, PlacementPoints(first, second, third, fourth), name)
 }

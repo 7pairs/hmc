@@ -14,6 +14,9 @@ class AndroidChroniclePersistenceTest {
     fun migratesVersionOne() = exercise { migratesTheVersionOneRecordsWithoutChangingTheirHistory() }
 
     @Test
+    fun migratesVersionTwo() = exercise { migratesVersionTwoThenPreservesMixedRuleResults() }
+
+    @Test
     fun comparesPlayedAtAndRollsBackACombinedCorrection() =
         exercise { comparesPlayedAtAndRollsBackACombinedCorrection() }
 

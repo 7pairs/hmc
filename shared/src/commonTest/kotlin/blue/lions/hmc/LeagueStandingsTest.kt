@@ -9,7 +9,7 @@ import kotlin.test.assertEquals
 
 class LeagueStandingsTest {
     private val players = listOf("C", "B", "E", "A", "D").associateWith { Player(it, it) }
-    private val rule = MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30))
+    private val rule = MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30), "Mリーグ")
 
     @Test
     fun totalsAcrossDaysPreserveRosterOrderAtTheSameRank() {

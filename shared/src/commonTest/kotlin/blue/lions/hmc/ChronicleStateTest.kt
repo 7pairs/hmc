@@ -781,6 +781,164 @@ class ChronicleStateTest {
         state.confirm()
     }
 
+    @Test
+    fun perMatchRuleIsCapturedAtOpeningAndCanBeOverriddenWithoutChangingTheDefault() = immediate {
+        loadRoster()
+        state.showScores()
+        assertEquals(INITIAL_RULE_ID, state.appliedRule?.id)
+        repository.rule = repository.saikouisen
+        fillAndConfirmMatch()
+        assertTrue(state.canSave)
+        assertEquals("+70.0 pt", state.visibleConfirmation.rows[1].points)
+
+        state.selectAppliedRule(repository.saikouisen)
+        assertFalse(state.canSave)
+        assertTrue(state.visibleConfirmation.rows.isEmpty())
+        listOf("45000", "34000", "27000", "13000").forEachIndexed { index, score ->
+            state.fields[index].setTextAndPlaceCursorAtEnd(score)
+        }
+        state.changeDeposit("")
+        state.confirm()
+        assertNotNull(state.visibleConfirmation.depositError)
+        state.select(0, "B")
+        state.fields[3].setTextAndPlaceCursorAtEnd("14000")
+        assertNotNull(state.visibleConfirmation.depositError)
+        state.fields[3].setTextAndPlaceCursorAtEnd("13000")
+        state.changeDeposit("1")
+        assertNull(state.visibleConfirmation.depositError)
+        state.confirm()
+        assertTrue(state.canSave)
+        state.changeDeposit("2")
+        state.changeDeposit("1")
+        assertFalse(state.canSave)
+        state.confirm()
+
+        repository.rule = repository.mLeague
+        repository.saveResult = SaveResult.UNKNOWN
+        state.save()
+        repository.lookup = SaveResult.MISSING
+        state.reconcile()
+        repository.saveResult = SaveResult.SAVED
+        state.save()
+        val saved = repository.saves.first()
+        assertEquals(SAIKOUISEN_RULE_ID, saved.ruleId)
+        assertEquals(listOf(saved, saved), repository.saves)
+        assertEquals(listOf(saved), repository.lookups)
+
+        state.showScores()
+        assertEquals(INITIAL_RULE_ID, state.appliedRule?.id)
+        assertEquals("0", state.depositText)
+    }
+
+    @Test
+    fun ruleOnlyAndDepositOnlyEditsRequireDiscardConfirmation() = immediate {
+        loadRoster()
+        state.showScores()
+        state.selectAppliedRule(repository.saikouisen)
+        state.back()
+        assertTrue(state.showScoreDiscard)
+        state.keepScore()
+        state.changeDeposit("2")
+        state.selectAppliedRule(repository.mLeague)
+        state.back()
+        assertTrue(state.showScoreDiscard)
+        state.keepScore()
+        state.selectAppliedRule(repository.saikouisen)
+        assertEquals("2", state.depositText)
+        state.back()
+        state.discardScore()
+        state.showScores()
+        assertEquals(INITIAL_RULE_ID, state.appliedRule?.id)
+        assertEquals("0", state.depositText)
+    }
+
+    @Test
+    fun reselectingRulesPreservesTheDraftAndUsesOnlyVisibleDeposits() = immediate {
+        now = millis("2026-12-07T00:00:00Z")
+        prepareMatch()
+        applyDate(LocalDate(2026, 12, 6), "21", "43")
+        val date = assertNotNull(state.specifiedPlayedAtMillis)
+        val seats = state.seats
+        val scores = state.fields.map { it.text.toString() }
+        val mLeagueResults = state.visibleConfirmation
+
+        state.selectAppliedRule(repository.mLeague)
+        assertEquals(mLeagueResults, state.visibleConfirmation)
+        assertTrue(state.canSave)
+        state.selectAppliedRule(repository.saikouisen)
+        state.save()
+        assertTrue(repository.saves.isEmpty())
+        assertTrue(state.visibleConfirmation.rows.isEmpty())
+        assertEquals(seats, state.seats)
+        assertEquals(scores, state.fields.map { it.text.toString() })
+        assertEquals(date, state.specifiedPlayedAtMillis)
+        state.selectAppliedRule(repository.mLeague)
+        state.save()
+        assertTrue(repository.saves.isEmpty())
+        assertFalse(state.canSave)
+        state.confirm()
+        assertEquals(mLeagueResults, state.visibleConfirmation)
+
+        state.selectAppliedRule(repository.saikouisen)
+        listOf("45000", "34000", "27000", "13000").forEachIndexed { index, score ->
+            state.fields[index].setTextAndPlaceCursorAtEnd(score)
+        }
+        state.changeDeposit("1")
+        state.confirm()
+        assertTrue(state.canSave)
+        state.selectAppliedRule(repository.mLeague)
+        scores.forEachIndexed { index, score -> state.fields[index].setTextAndPlaceCursorAtEnd(score) }
+        state.confirm()
+        assertEquals(mLeagueResults, state.visibleConfirmation)
+        assertTrue(state.canSave)
+        state.selectAppliedRule(repository.saikouisen)
+        assertEquals("1", state.depositText)
+        assertFalse(state.canSave)
+    }
+
+    @Test
+    fun correctingDepositsRequiresConfirmationEvenWithADateChange() = immediate {
+        loadRoster()
+        val scores = listOf(45_000, 34_000, 27_000, 13_000)
+        val match = historyMatch("saikouisen")
+        repository.historyMatches = listOf(match.copy(
+            rule = repository.saikouisen,
+            seats = match.seats.mapIndexed { index, seat -> seat.copy(score = scores[index]) },
+        ))
+        state.openHistory()
+        state.openHistoryMatch(match.id, HistoryListPosition())
+        state.openCorrection()
+        val before = assertNotNull(state.selectedHistoryMatch)
+        val dateOnly = assertNotNull(state.correction)
+        assertEquals("1", dateOnly.depositText)
+        val correctedDate = match.playedAtMillis - 60_000L
+        dateOnly.changeDate(correctedDate)
+        assertTrue(dateOnly.canSave)
+        state.saveCorrection()
+        val after = assertNotNull(state.selectedHistoryMatch)
+        assertEquals(before.saved.copy(playedAtMillis = correctedDate), after.saved)
+        assertEquals(1, after.saved.remainingDeposits)
+        assertEquals(before.rows, after.rows)
+        val dateRequest = repository.corrections.single()
+        assertEquals(dateRequest.original.seats, dateRequest.seats)
+        assertEquals(correctedDate, dateRequest.playedAtMillis)
+
+        state.openCorrection()
+        val editor = assertNotNull(state.correction)
+        editor.changeDate(correctedDate - 60_000L)
+        editor.changeDeposit("2")
+        assertFalse(editor.canSave)
+        editor.confirm()
+        assertFalse(editor.canSave)
+        editor.fields[3].setTextAndPlaceCursorAtEnd("12000")
+        editor.confirm()
+        assertTrue(editor.canSave)
+        state.saveCorrection()
+        val saved = assertNotNull(state.selectedHistoryMatch).saved
+        assertEquals(SAIKOUISEN_RULE_ID, saved.rule.id)
+        assertEquals(2, saved.remainingDeposits)
+    }
+
     private class FakeChronicle : ChronicleRepository {
         val roster = mutableListOf<Player>()
         val saves = mutableListOf<MatchRecord>()
@@ -794,7 +952,9 @@ class ChronicleStateTest {
         var correctionRequest: Continuation<CorrectionResult>? = null
         var correctionLookupRequest: Continuation<CorrectionResult>? = null
         var historyMatches = emptyList<SavedMatch>()
-        var rule = MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30))
+        val mLeague = MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30), "Mリーグ")
+        val saikouisen = MatchRule(SAIKOUISEN_RULE_ID, SAIKOUISEN_CALCULATION, PlacementPoints(30, 10, -10, -30), "最高位戦")
+        var rule = mLeague
         var saveResult = SaveResult.SAVED
         var lookup = SaveResult.UNKNOWN
         var pause = false
@@ -803,8 +963,6 @@ class ChronicleStateTest {
         val historyRequests = mutableListOf<Continuation<List<SavedMatch>>>()
         val standingsRequests = mutableListOf<Continuation<LeagueStandingsSource>>()
         var pauseStandings = false
-        var pauseRule = false
-        var ruleRequest: Continuation<MatchRule>? = null
         var pauseLookup = false
         var lookupRequest: Continuation<SaveResult>? = null
         override suspend fun players() = roster.toList()
@@ -814,10 +972,11 @@ class ChronicleStateTest {
         )
         override suspend fun leaguePlayers(leagueId: String) =
             if (leagueId == "other") roster.take(4) else roster.toList()
-        override suspend fun writeLeague(id: String, name: String, create: Boolean) = error("unexpected league write")
+        override suspend fun writeLeague(id: String, name: String, create: Boolean, ruleId: String) = error("unexpected league write")
+        override suspend fun rules() = listOf(mLeague, saikouisen, currentRule("other"))
+        override suspend fun updateLeagueRule(leagueId: String, ruleId: String): Boolean = error("unexpected rule change")
         override suspend fun addMembers(leagueId: String, playerIds: Set<String>) = error("unexpected membership write")
         override suspend fun currentRule(leagueId: String) = when {
-            pauseRule -> suspendCoroutine { ruleRequest = it }
             leagueId == "other" -> rule.copy(id = "other-rule", points = PlacementPoints(60, 0, -10, -30))
             else -> rule
         }

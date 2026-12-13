@@ -118,6 +118,12 @@ internal interface ChronicleDao {
     @Query("UPDATE leagues SET name = :name WHERE id = :id")
     suspend fun renameLeague(id: String, name: String): Int
 
+    @Query("UPDATE leagues SET ruleId = :ruleId WHERE id = :leagueId")
+    suspend fun updateLeagueRule(leagueId: String, ruleId: String): Int
+
+    @Query("SELECT * FROM rules ORDER BY rowid")
+    suspend fun rules(): List<RuleEntity>
+
     @Query("SELECT * FROM players ORDER BY rowid")
     suspend fun players(): List<PlayerEntity>
 
@@ -186,7 +192,7 @@ internal interface ChronicleDao {
         PlayerEntity::class, RuleEntity::class, LeagueEntity::class,
         LeagueMemberEntity::class, MatchEntity::class, SeatEntity::class,
     ],
-    version = 2,
+    version = 3,
 )
 @ConstructedBy(ChronicleDatabaseConstructor::class)
 internal abstract class ChronicleDatabase : RoomDatabase() {
@@ -205,16 +211,28 @@ private val addPlayedAt = object : Migration(1, 2) {
     }
 }
 
+private fun SQLiteConnection.insertSaikouisenRule() {
+    execSQL(
+        "INSERT INTO rules (id, name, calculation, first, second, third, fourth) " +
+            "VALUES ('$SAIKOUISEN_RULE_ID', '最高位戦', '$SAIKOUISEN_CALCULATION', 30, 10, -10, -30)",
+    )
+}
+
+private val addSaikouisenRule = object : Migration(2, 3) {
+    override fun migrate(connection: SQLiteConnection) = connection.insertSaikouisenRule()
+}
+
 internal fun openChronicle(builder: RoomDatabase.Builder<ChronicleDatabase>): ChronicleDatabase =
     builder
         .setDriver(BundledSQLiteDriver())
-        .addMigrations(addPlayedAt)
+        .addMigrations(addPlayedAt, addSaikouisenRule)
         .addCallback(object : RoomDatabase.Callback() {
             override fun onCreate(connection: SQLiteConnection) {
                 connection.execSQL(
                     "INSERT INTO rules (id, name, calculation, first, second, third, fourth) " +
                         "VALUES ('$INITIAL_RULE_ID', 'Mリーグ', '$M_LEAGUE_CALCULATION', 50, 10, -10, -30)",
                 )
+                connection.insertSaikouisenRule()
                 connection.execSQL(
                     "INSERT INTO leagues (id, name, ruleId) VALUES ('$INITIAL_LEAGUE_ID', '初期リーグ', '$INITIAL_RULE_ID')",
                 )
