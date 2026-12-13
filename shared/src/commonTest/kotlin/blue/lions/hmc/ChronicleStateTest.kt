@@ -31,7 +31,7 @@ class ChronicleStateTest {
     )
 
     @Test
-    fun initialFutureDateRejectionDoesNotSetTheIdOrSaveTime() = immediate {
+    fun `rejects a future date without allocating a match ID or setting the save time`() = immediate {
         now = millis("2026-12-07T00:00:00Z")
         prepareMatch()
         applyDate(LocalDate(2026, 12, 7), "08", "59")
@@ -51,7 +51,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun retryChangesOrClearsTheDateWithoutReplacingTheOriginalSaveTime() = immediate {
+    fun `keeps the original save time when a retry changes or clears the played date`() = immediate {
         now = millis("2026-12-07T14:59:00Z")
         prepareMatch()
         applyDate(LocalDate(2026, 12, 6), "21", "43")
@@ -83,7 +83,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun keepsAnAppliedDateAcrossScoreEditsAndCancelsOnlyTheDateDialog() = immediate {
+    fun `keeps the applied date when closing the date dialog or editing scores`() = immediate {
         now = millis("2026-12-07T00:00:00Z")
         prepareMatch()
         val date = LocalDate(2026, 12, 6)
@@ -110,7 +110,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun dateOnlyCorrectionRegroupsTheHistoryInTheEditorsTimeZone() = immediate {
+    fun `regroups and renumbers history in the correction editor time zone after changing only the date`() = immediate {
         now = millis("2026-12-07T03:00:00Z")
         loadRoster()
         repository.historyMatches = listOf(
@@ -141,7 +141,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun correctionChecksTheClockBeforeWritingButNotBeforeReconciling() = immediate {
+    fun `rejects future dates when writing a correction but still reconciles pending writes`() = immediate {
         now = millis("2026-12-07T03:00:00Z")
         loadRoster()
         val editor = openCorrection(correctionMatch())
@@ -190,7 +190,7 @@ class ChronicleStateTest {
     private fun millis(value: String) = Instant.parse(value).toEpochMilliseconds()
 
     @Test
-    fun registrationAndStartup() = immediate {
+    fun `opens score entry after registering four distinct players and starts at the league list on reopening`() = immediate {
         state.loadLeagues()
         assertEquals(Screen.LEAGUES, state.screen)
         state.openLeague(INITIAL_LEAGUE_ID)
@@ -221,7 +221,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun renamingAPlayerReturnsToTheRosterAndKeepsThePlayerId() = immediate {
+    fun `returns to the roster and keeps the player ID after renaming a player`() = immediate {
         state.loadLeagues()
         state.openLeague(INITIAL_LEAGUE_ID)
         state.showPlayers()
@@ -235,7 +235,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun retryWithEditedPayloadUsesFirstIdentity() = immediate {
+    fun `reuses the original match ID and save time when retrying with edited input`() = immediate {
         prepareMatch()
         repository.saveResult = SaveResult.UNKNOWN
         state.save()
@@ -263,7 +263,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun directConflictPreservesInput() = immediate {
+    fun `keeps confirmed input locked when the first save reports a conflict`() = immediate {
         prepareMatch()
         repository.saveResult = SaveResult.CONFLICT
         state.save()
@@ -278,7 +278,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun unknownResultsRetainPendingRequestUntilReconciled() = immediate {
+    fun `keeps using the pending save request until reconciliation succeeds`() = immediate {
         prepareMatch()
         repository.saveResult = SaveResult.UNKNOWN
         state.save()
@@ -293,7 +293,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun reconciledConflictUsesSameStateAsDirectConflict() = immediate {
+    fun `locks the confirmed input and prevents another write when reconciliation reports a conflict`() = immediate {
         prepareMatch()
         repository.saveResult = SaveResult.UNKNOWN
         repository.lookup = SaveResult.CONFLICT
@@ -307,7 +307,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun parallelSaveIsIgnoredAndConfirmedRuleIsPreserved() = immediate {
+    fun `ignores a concurrent save and retries with the original request and confirmed rule`() = immediate {
         prepareMatch()
         repository.rule = repository.rule.copy(id = "rule-b")
         repository.pause = true
@@ -329,7 +329,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun standingsFailureAllowsReturningToTheLeagueListAndRetryingTheRead() = immediate {
+    fun `allows retrying the standings read and returning to the league list after a read fails`() = immediate {
         state.loadLeagues()
         repository.pauseStandings = true
         val read = start { state.openLeague(INITIAL_LEAGUE_ID) }
@@ -346,7 +346,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun standingsKeepTheNewerResultWhenAnEarlierReadCompletes() = immediate {
+    fun `keeps the newer standings when an earlier read succeeds or fails later`() = immediate {
         repository.roster.addAll(listOf("A", "B", "C", "D").map { Player(it, it) })
         state.loadLeagues()
         repository.pauseStandings = true
@@ -369,7 +369,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun taskDraftUsesTheCurrentEditorWhileTheRestoredStandingsAreStillLoading() = immediate {
+    fun `restores the current score editor from a draft while an earlier standings read is still pending`() = immediate {
         loadRoster()
         val restored = ChronicleState(repository, { "unused" }, { now }, state.taskDraft())
         repository.pauseStandings = true
@@ -395,7 +395,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun historyDistinguishesLoadingEmptyAndFailureAndCanRetry() = immediate {
+    fun `distinguishes loading from empty history and lets a failed read be retried`() = immediate {
         loadRoster()
         repository.pauseHistory = true
         val empty = start { state.openHistory() }
@@ -439,7 +439,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun returningFromFailedHistoryDoesNotRequireRetryingTheRead() = immediate {
+    fun `returns from failed history without retrying the read`() = immediate {
         loadRoster()
         repository.pauseHistory = true
         val read = start { state.openHistory() }
@@ -454,7 +454,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun closingHistoryDuringLoadingIgnoresItsResultOnTheStandingsScreen() = immediate {
+    fun `stays on standings when a history read completes after closing history`() = immediate {
         loadRoster()
         repository.pauseHistory = true
         val closed = start { state.openHistory() }
@@ -466,7 +466,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun aClosedHistoryFailureCannotOverwriteTheReopenedHistory() = immediate {
+    fun `keeps the reopened history when a previous read fails`() = immediate {
         loadRoster()
         repository.pauseHistory = true
         val previous = start { state.openHistory() }
@@ -482,7 +482,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun backKeepsUncertainSaveAndDiscardReleasesAConfirmedConflict() = immediate {
+    fun `blocks leaving while a save is unresolved and allows discarding after a conflict is confirmed`() = immediate {
         prepareMatch()
         repository.saveResult = SaveResult.UNKNOWN
         state.save()
@@ -504,7 +504,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun secondLeagueIsUsedForConfirmationSaveAndCorrection() = immediate {
+    fun `uses the selected league for confirmation and saving and stays in that league after correction`() = immediate {
         repository.roster.addAll(listOf("A", "B", "C", "D", "E").map { Player(it, it) })
         state.loadLeagues()
         state.openLeague("other")
@@ -525,7 +525,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun discardConfirmationKeepsInputUntilTheUserDiscardsIt() = immediate {
+    fun `keeps confirmed input until the user agrees to discard it`() = immediate {
         prepareMatch()
         state.back()
         assertTrue(state.showScoreDiscard)
@@ -542,7 +542,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun gestureFromASavedEditorDoesNotBackOutOfStandingsOrAReplacementEditor() = immediate {
+    fun `ignores back gestures from a saved editor on standings and in a replacement editor`() = immediate {
         prepareMatch()
         repository.pause = true
         val saving = start { state.save() }
@@ -562,7 +562,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun correctionUsesSavedRuleAndInvalidatesEditedConfirmation() = immediate {
+    fun `uses the saved rule for corrections and requires reconfirmation after score edits`() = immediate {
         loadRoster()
         val match = correctionMatch()
         repository.rule = repository.rule.copy(id = "new", points = PlacementPoints(60, 0, -10, -30))
@@ -588,7 +588,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun correctionUpdatesHistoryAndReturnsToTheSameLeague() = immediate {
+    fun `updates the history detail and list after a correction and keeps the league selected on return`() = immediate {
         loadRoster()
         val match = correctionMatch()
         val editor = openCorrection(match)
@@ -612,7 +612,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun discardingCorrectionKeepsTheSavedDetail() = immediate {
+    fun `keeps the saved match details when discarding a correction`() = immediate {
         loadRoster()
         val match = correctionMatch()
         openCorrection(match)
@@ -635,7 +635,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun uncertainCorrectionPreservesRequestAndRetriesOnlyAfterReconciliation() = immediate {
+    fun `keeps the original correction request and only retries after reconciliation`() = immediate {
         loadRoster()
         val editor = openCorrection(correctionMatch())
         correctScores(editor)
@@ -686,7 +686,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun correctionConflictReopensLatestOrReturnsToRefreshedList() = immediate {
+    fun `opens the latest match after a correction conflict or returns to refreshed history if it is gone`() = immediate {
         loadRoster()
         val match = correctionMatch()
         val latestScores = listOf(40000, 35000, 15000, 10000)
@@ -782,7 +782,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun perMatchRuleIsCapturedAtOpeningAndCanBeOverriddenWithoutChangingTheDefault() = immediate {
+    fun `keeps the league default captured at opening and applies a rule override only to that match and its retries`() = immediate {
         loadRoster()
         state.showScores()
         assertEquals(INITIAL_RULE_ID, state.appliedRule?.id)
@@ -831,7 +831,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun ruleOnlyAndDepositOnlyEditsRequireDiscardConfirmation() = immediate {
+    fun `asks before discarding a change to only the rule or only the deposits`() = immediate {
         loadRoster()
         state.showScores()
         state.selectAppliedRule(repository.saikouisen)
@@ -853,7 +853,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun reselectingRulesPreservesTheDraftAndUsesOnlyVisibleDeposits() = immediate {
+    fun `keeps draft input across rule changes and counts deposits only when the selected rule uses them`() = immediate {
         now = millis("2026-12-07T00:00:00Z")
         prepareMatch()
         applyDate(LocalDate(2026, 12, 6), "21", "43")
@@ -897,7 +897,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun correctingDepositsRequiresConfirmationEvenWithADateChange() = immediate {
+    fun `saves date changes directly and requires balanced scores and confirmation when deposits also change`() = immediate {
         loadRoster()
         val scores = listOf(45_000, 34_000, 27_000, 13_000)
         val match = historyMatch("saikouisen")

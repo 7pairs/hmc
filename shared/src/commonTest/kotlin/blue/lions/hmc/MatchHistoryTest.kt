@@ -15,7 +15,7 @@ class MatchHistoryTest {
     private val standardRule = MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30), "Mリーグ")
 
     @Test
-    fun groupsByTheLocalDateAndNumbersFromTheOldestMatch() {
+    fun `groups matches by local date and numbers them from the oldest match each day`() {
         val days = buildMatchHistory(
             listOf(
                 saved("03", "2026-11-28T14:30:00Z"),
@@ -37,7 +37,7 @@ class MatchHistoryTest {
     }
 
     @Test
-    fun usesPlayedAtForBothTheDateAndTheNumber() {
+    fun `uses the time played to date and number matches`() {
         val earlier = saved("earlier", "2026-12-07T03:00:00Z").copy(
             playedAtMillis = Instant.parse("2026-12-06T10:31:00Z").toEpochMilliseconds(),
         )
@@ -51,7 +51,7 @@ class MatchHistoryTest {
     }
 
     @Test
-    fun identicalTimestampsAreNumberedInIdOrder() {
+    fun `numbers matches in ID order when they were played at the same time`() {
         val time = "2026-11-28T14:59:00Z"
         val matches = listOf(
             saved("b", time),
@@ -63,7 +63,7 @@ class MatchHistoryTest {
     }
 
     @Test
-    fun bothTiedLeadersAndDetailRowsUseTheSavedRuleAndCurrentNames() {
+    fun `uses the saved rule and current player names for tied leaders and match details`() {
         val saved = saved(
             "match", "2026-11-28T14:59:00Z",
             standardRule.copy(id = "older", points = PlacementPoints(60, 10, -10, -60)),

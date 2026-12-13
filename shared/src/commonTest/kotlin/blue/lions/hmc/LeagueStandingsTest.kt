@@ -12,7 +12,7 @@ class LeagueStandingsTest {
     private val rule = MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30), "Mリーグ")
 
     @Test
-    fun totalsAcrossDaysPreserveRosterOrderAtTheSameRank() {
+    fun `totals results across days and preserves roster order for players at the same rank`() {
         val standings = calculateLeagueStandings(LeagueStandingsSource(
             players.values.toList(),
             listOf(
@@ -29,7 +29,7 @@ class LeagueStandingsTest {
     }
 
     @Test
-    fun zeroPointsTieRegardlessOfAppearances() {
+    fun `ties players on zero points regardless of appearances`() {
         val changedRule = rule.copy(points = PlacementPoints(60, 0, -10, -30))
         val standings = calculateLeagueStandings(LeagueStandingsSource(
             players.values.toList(),
@@ -42,7 +42,7 @@ class LeagueStandingsTest {
     }
 
     @Test
-    fun allMembersShareFirstPlaceBeforeAnyMatchIsSaved() {
+    fun `gives every member first place when no matches have been saved`() {
         val standings = calculateLeagueStandings(LeagueStandingsSource(players.values.toList(), emptyList()))
         assertEquals(0, standings.matchCount)
         assertEquals(players.values.toList(), standings.rows.map { it.player })
@@ -54,7 +54,7 @@ class LeagueStandingsTest {
     }
 
     @Test
-    fun aLeagueWithoutMembersOrMatchesHasNoRows() {
+    fun `returns no standings rows for a league without members or matches`() {
         assertEquals(LeagueStandings(0, emptyList()), calculateLeagueStandings(
             LeagueStandingsSource(emptyList(), emptyList()),
         ))

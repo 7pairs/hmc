@@ -11,23 +11,23 @@ import kotlin.test.Test
 
 class AndroidChroniclePersistenceTest {
     @Test
-    fun migratesVersionOne() = exercise { migratesTheVersionOneRecordsWithoutChangingTheirHistory() }
+    fun preservesLeagueHistoryAndStandingsWhenMigratingFromVersionOne() = exercise { migratesTheVersionOneRecordsWithoutChangingTheirHistory() }
 
     @Test
-    fun migratesVersionTwo() = exercise { migratesVersionTwoThenPreservesMixedRuleResults() }
+    fun keepsExistingMatchesAndCorrectedResultsAcrossRulesAfterMigratingFromVersionTwo() = exercise { migratesVersionTwoThenPreservesMixedRuleResults() }
 
     @Test
-    fun comparesPlayedAtAndRollsBackACombinedCorrection() =
+    fun detectsPlayedAtConflictsAndRollsBackAFailedScoreAndDateCorrection() =
         exercise { comparesPlayedAtAndRollsBackACombinedCorrection() }
 
     @Test
-    fun roundTrip() = exercise { roundTrip() }
+    fun preservesPlayersLeagueMembershipAndSavedMatchesAfterReopening() = exercise { roundTrip() }
 
     @Test
-    fun atomicityAndParallelSaves() = exercise { atomicityAndParallelSaves() }
+    fun rollsBackIncompleteSavesAndResolvesConcurrentWritesByMatchId() = exercise { atomicityAndParallelSaves() }
 
     @Test
-    fun matchesForHistory() = exercise { matchesForHistory() }
+    fun loadsHistoryForTheRequestedLeagueWithSavedMatchDataAndCurrentPlayerNames() = exercise { matchesForHistory() }
 
     @Test
     fun standingsUseEachSavedRuleAndOnlyTheRequestedLeague() = exercise {
@@ -40,10 +40,10 @@ class AndroidChroniclePersistenceTest {
     }
 
     @Test
-    fun correctionRoundTripAndConcurrentUpdates() = exercise { correctionRoundTripAndConcurrentUpdates() }
+    fun keepsOneWinningConcurrentCorrectionAndTheSavedRuleAfterReopening() = exercise { correctionRoundTripAndConcurrentUpdates() }
 
     @Test
-    fun correctionReconcilesBeforeAndAfterCommit() = exercise { correctionReconcilesBeforeAndAfterCommit() }
+    fun retriesARolledBackCorrectionAndRecognizesACommitWhenItsResultIsLost() = exercise { correctionReconcilesBeforeAndAfterCommit() }
 
     private fun exercise(test: suspend ChroniclePersistenceChecks.() -> Unit) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
