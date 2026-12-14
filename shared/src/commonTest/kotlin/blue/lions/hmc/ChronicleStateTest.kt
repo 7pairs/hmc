@@ -588,6 +588,143 @@ class ChronicleStateTest {
     }
 
     @Test
+    fun `requires explicit zero deposits and confirmation in the selected rule before saving`() = immediate {
+        loadRoster()
+        val original = correctionMatch()
+        val scores = listOf(26000, 34000, 27000, 13000)
+        val match = original.copy(seats = original.seats.mapIndexed { index, seat -> seat.copy(score = scores[index]) })
+        val editor = openCorrection(match)
+        editor.confirm()
+        assertEquals(repository.mLeague, editor.rule)
+        assertNull(editor.depositText)
+        val originalConfirmation = editor.visibleConfirmation
+        editor.selectRule(repository.mLeague)
+        assertEquals(originalConfirmation, editor.visibleConfirmation)
+        editor.selectRule(repository.saikouisen)
+        assertEquals(repository.saikouisen, editor.rule)
+        assertTrue(editor.visibleConfirmation.rows.isEmpty())
+        assertEquals(match.seats.map { it.player.id }, editor.seats)
+        assertEquals(match.seats.map { it.score.toString() }, editor.fields.map { it.text.toString() })
+        assertEquals(match.playedAtMillis, editor.playedAtMillis)
+        assertEquals("", editor.depositText)
+        editor.confirm()
+        assertNotNull(editor.visibleConfirmation.depositError)
+        assertFalse(editor.canSave)
+        editor.changeDeposit("0")
+        assertNull(editor.visibleConfirmation.depositError)
+        editor.confirm()
+        assertNotNull(editor.visibleConfirmation.calculationError)
+        assertFalse(editor.canSave)
+        editor.fields[0].setTextAndPlaceCursorAtEnd("46000")
+        editor.confirm()
+        assertTrue(editor.canSave)
+        val confirmed = editor.visibleConfirmation
+        editor.selectRule(repository.saikouisen)
+        assertEquals(confirmed, editor.visibleConfirmation)
+        state.saveCorrection()
+        assertEquals(SAIKOUISEN_RULE_ID, repository.corrections.single().ruleId)
+        assertEquals(repository.saikouisen, state.selectedHistoryMatch?.saved?.rule)
+        assertEquals(0, state.selectedHistoryMatch?.saved?.remainingDeposits)
+        assertEquals(listOf("A"), assertIs<HistoryLoad.Ready>(state.history).days.single().matches.single().leaders)
+    }
+
+    @Test
+    fun `asks before discarding a rule only change`() = immediate {
+        loadRoster()
+        val match = correctionMatch()
+        val editor = openCorrection(match)
+        editor.selectRule(repository.saikouisen)
+        state.backFromHistory()
+        assertTrue(editor.showDiscard)
+        state.dismissCorrectionDiscard()
+        assertEquals(repository.saikouisen, editor.rule)
+        state.backFromHistory()
+        state.discardCorrection()
+        assertNull(state.correction)
+        assertEquals(match, state.selectedHistoryMatch?.saved)
+        assertTrue(repository.corrections.isEmpty())
+    }
+
+    @Test
+    fun `keeps the deposit draft while its field is hidden and ignores it when closing`() = immediate {
+        loadRoster()
+        val match = correctionMatch()
+        val editor = openCorrection(match)
+        editor.selectRule(repository.saikouisen)
+        editor.changeDeposit("1")
+        editor.selectRule(repository.mLeague)
+        assertNull(editor.depositText)
+        editor.selectRule(repository.saikouisen)
+        assertEquals("1", editor.depositText)
+        editor.selectRule(repository.mLeague)
+        state.backFromHistory()
+        assertFalse(editor.showDiscard)
+        assertNull(state.correction)
+        assertEquals(match, state.selectedHistoryMatch?.saved)
+    }
+
+    @Test
+    fun `saves a date only correction after restoring the saved rule without restoring confirmation`() = immediate {
+        loadRoster()
+        val match = correctionMatch()
+        val editor = openCorrection(match)
+        editor.confirm()
+        assertTrue(editor.visibleConfirmation.rows.isNotEmpty())
+        editor.selectRule(repository.saikouisen)
+        editor.changeDeposit("1")
+        editor.confirm()
+        assertNotNull(editor.visibleConfirmation.calculationError)
+        editor.selectRule(repository.mLeague)
+        assertNull(editor.visibleConfirmation.calculationError)
+        assertTrue(editor.visibleConfirmation.rows.isEmpty())
+        assertFalse(editor.canSave)
+        val date = match.playedAtMillis - 60_000L
+        editor.changeDate(date)
+        assertTrue(editor.canSave)
+        state.saveCorrection()
+        val request = repository.corrections.single()
+        assertEquals(INITIAL_RULE_ID, request.ruleId)
+        assertEquals(request.original.seats, request.seats)
+        assertEquals(date, request.playedAtMillis)
+    }
+
+    @Test
+    fun `restores saved deposits and validates the M League total when changing back`() = immediate {
+        loadRoster()
+        val match = correctionMatch()
+        val scores = listOf(45000, 34000, 27000, 13000)
+        val editor = openCorrection(match.copy(
+            rule = repository.saikouisen,
+            seats = match.seats.mapIndexed { index, seat -> seat.copy(score = scores[index]) },
+        ))
+        assertEquals(repository.saikouisen, editor.rule)
+        assertEquals("1", editor.depositText)
+        editor.confirm()
+        assertTrue(editor.visibleConfirmation.rows.isNotEmpty())
+        editor.selectRule(repository.mLeague)
+        assertNull(editor.depositText)
+        assertTrue(editor.visibleConfirmation.rows.isEmpty())
+        editor.confirm()
+        assertNotNull(editor.visibleConfirmation.calculationError)
+        assertFalse(editor.canSave)
+        editor.fields[0].setTextAndPlaceCursorAtEnd("26000")
+        val date = match.playedAtMillis - 60_000L
+        editor.changeDate(date)
+        state.saveCorrection()
+        assertTrue(repository.corrections.isEmpty())
+        editor.confirm()
+        assertEquals(listOf("-14.0 pt", "+54.0 pt", "+7.0 pt", "-47.0 pt"), editor.visibleConfirmation.rows.map { it.points })
+        assertTrue(editor.canSave)
+        state.saveCorrection()
+        val request = repository.corrections.single()
+        assertEquals(INITIAL_RULE_ID, request.ruleId)
+        assertEquals(date, request.playedAtMillis)
+        assertEquals(listOf(26000, 34000, 27000, 13000), request.seats.map { it.score })
+        assertEquals(repository.mLeague, state.selectedHistoryMatch?.saved?.rule)
+        assertNull(state.selectedHistoryMatch?.saved?.remainingDeposits)
+    }
+
+    @Test
     fun `updates the history detail and list after a correction and keeps the league selected on return`() = immediate {
         loadRoster()
         val match = correctionMatch()
@@ -638,7 +775,14 @@ class ChronicleStateTest {
     fun `keeps the original correction request and only retries after reconciliation`() = immediate {
         loadRoster()
         val editor = openCorrection(correctionMatch())
-        correctScores(editor)
+        editor.selectRule(repository.saikouisen)
+        listOf("45000", "34000", "27000", "13000").forEachIndexed { index, score ->
+            editor.fields[index].setTextAndPlaceCursorAtEnd(score)
+        }
+        editor.changeDeposit("1")
+        editor.confirm()
+        assertTrue(editor.canSave)
+        assertEquals(listOf("+45.0 pt", "+14.0 pt", "-13.0 pt", "-47.0 pt"), editor.visibleConfirmation.rows.map { it.points })
         val confirmation = editor.visibleConfirmation
         repository.pauseCorrection = true
         val saving = start { state.saveCorrection() }
@@ -646,10 +790,14 @@ class ChronicleStateTest {
         state.saveCorrection()
         state.backFromHistory()
         assertFalse(editor.showDiscard)
-        assertEquals(1, repository.corrections.size)
+        val request = repository.corrections.single()
+        assertEquals(INITIAL_RULE_ID, request.original.ruleId)
+        assertEquals(SAIKOUISEN_RULE_ID, request.ruleId)
         assertNotNull(repository.correctionRequest).resume(CorrectionResult.UNKNOWN)
         saving.check()
         assertEquals(CorrectionState.UNKNOWN, editor.state)
+        editor.selectRule(repository.mLeague)
+        assertEquals(repository.saikouisen, editor.rule)
         editor.select(0, "B")
         assertEquals("A", editor.seats[0])
         assertFalse(editor.canEdit)
@@ -682,6 +830,9 @@ class ChronicleStateTest {
         repository.correctionLookupResult = CorrectionResult.SAVED
         state.reconcileCorrection()
         assertNull(state.correction)
+        assertEquals(List(3) { request }, repository.correctionLookups)
+        assertEquals(repository.saikouisen, state.selectedHistoryMatch?.saved?.rule)
+        assertEquals(1, state.selectedHistoryMatch?.saved?.remainingDeposits)
         assertEquals(listOf("A"), state.selectedHistoryMatch?.leaders)
     }
 

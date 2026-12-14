@@ -47,6 +47,11 @@ class IosChroniclePersistenceTest {
     @Test
     fun retriesARolledBackCorrectionAndRecognizesACommitWhenItsResultIsLost() = exercise { correctionReconcilesBeforeAndAfterCommit() }
 
+    @Test
+    fun changesOnlyTheRuleAndDetectsAConflictWithAThirdRule() = exercise {
+        correctsTheRuleAloneAndDetectsAThirdRuleAsAConflict()
+    }
+
     @OptIn(ExperimentalForeignApi::class)
     private fun exercise(test: suspend ChroniclePersistenceChecks.() -> Unit) = runBlocking {
         val directory = NSTemporaryDirectory() + "chronicle-test-" + Uuid.random()

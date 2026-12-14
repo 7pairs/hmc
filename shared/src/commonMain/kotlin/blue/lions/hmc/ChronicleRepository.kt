@@ -51,6 +51,7 @@ internal data class MatchCorrection(
     val original: MatchRecord,
     val seats: List<SeatScore>,
     val playedAtMillis: Long = original.playedAtMillis,
+    val ruleId: String = original.ruleId,
 )
 
 internal interface ChronicleRepository {
