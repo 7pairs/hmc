@@ -45,6 +45,11 @@ class AndroidChroniclePersistenceTest {
     @Test
     fun retriesARolledBackCorrectionAndRecognizesACommitWhenItsResultIsLost() = exercise { correctionReconcilesBeforeAndAfterCommit() }
 
+    @Test
+    fun changesOnlyTheRuleAndDetectsAConflictWithAThirdRule() = exercise {
+        correctsTheRuleAloneAndDetectsAThirdRuleAsAConflict()
+    }
+
     private fun exercise(test: suspend ChroniclePersistenceChecks.() -> Unit) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.cacheDir, "chronicle-test-${kotlin.uuid.Uuid.random()}")

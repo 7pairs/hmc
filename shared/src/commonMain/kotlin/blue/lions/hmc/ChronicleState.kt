@@ -518,7 +518,7 @@ class ChronicleState internal constructor(
             .flatMap { it.matches }.first { it.id == match.id }
         correctionSaved = false
         matchEditorSequence++
-        correction = MatchCorrectionState(original, players, timeZone)
+        correction = MatchCorrectionState(original, players, rules, timeZone)
     }
 
     private fun historyRecords(): List<SavedMatch> =
@@ -584,7 +584,11 @@ class ChronicleState internal constructor(
             CorrectionResult.SAVED -> {
                 val days = buildMatchHistory(historyRecords().map { match ->
                     if (match.id == request.original.id) {
-                        match.copy(playedAtMillis = request.playedAtMillis, seats = editor.savedSeats(request))
+                        match.copy(
+                            playedAtMillis = request.playedAtMillis,
+                            rule = editor.savedRule(request),
+                            seats = editor.savedSeats(request),
+                        )
                     } else {
                         match
                     }

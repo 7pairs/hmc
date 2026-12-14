@@ -192,14 +192,21 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
 internal expect val scoreKeyboardOptions: KeyboardOptions
 
 @Composable
-internal fun DepositField(text: String, enabled: Boolean, error: String?, onChange: (String) -> Unit) {
+internal fun DepositField(
+    text: String,
+    enabled: Boolean,
+    error: String?,
+    onChange: (String) -> Unit,
+    hint: String? = null,
+) {
+    val supportingText = error ?: hint
     OutlinedTextField(
         value = text,
         onValueChange = onChange,
         enabled = enabled,
         label = { Text("残り供託（本）") },
         isError = error != null,
-        supportingText = if (error == null) null else { { Text(error) } },
+        supportingText = if (supportingText == null) null else { { Text(supportingText) } },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = Modifier.fillMaxWidth(),
@@ -306,7 +313,7 @@ private fun PlayerSelector(
 }
 
 @Composable
-private fun RuleSelector(
+internal fun RuleSelector(
     label: String,
     selected: MatchRule,
     rules: List<MatchRule>,

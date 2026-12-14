@@ -10,6 +10,7 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.datetime.TimeZone
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -481,25 +482,79 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
         }
     }
 
-    suspend fun correctionReconcilesBeforeAndAfterCommit() = withDatabase { db, repository ->
-        val roster = registerPlayers(repository)
-        val original = match("corrected", roster)
-        assertEquals(SaveResult.SAVED, repository.save(original))
-        val correction = MatchCorrection(original, correctedSeats(original), original.playedAtMillis - 60_000L)
-        db.execute("CREATE TRIGGER reject_north BEFORE INSERT ON match_seats WHEN NEW.seat = 'NORTH' BEGIN SELECT RAISE(ABORT, 'test'); END")
-        assertEquals(CorrectionResult.RETRY, repository.correct(correction))
-        assertEquals(SaveResult.SAVED, repository.reconcile(original))
-        db.execute("DROP TRIGGER reject_north")
-        var commitObserved = false
-        val losingResult = RoomChronicleRepository(db) {
-            commitObserved = true
-            error("Commit result lost")
+    suspend fun correctionReconcilesBeforeAndAfterCommit() {
+        val (original, untouched) = withDatabase { db, repository ->
+            val roster = registerPlayers(repository)
+            val scores = listOf(26000, 34000, 27000, 13000)
+            val original = match("corrected", roster).let { record ->
+                record.copy(seats = record.seats.mapIndexed { index, seat -> seat.copy(score = scores[index]) })
+            }
+            val untouched = original.copy(id = "untouched")
+            for (record in listOf(original, untouched)) assertEquals(SaveResult.SAVED, repository.save(record))
+            db.execute("CREATE TRIGGER reject_north BEFORE INSERT ON match_seats WHEN NEW.seat = 'NORTH' BEGIN SELECT RAISE(ABORT, 'test'); END")
+            original to untouched
         }
-        assertEquals(CorrectionResult.SAVED, losingResult.correct(correction))
-        assertTrue(commitObserved)
-        assertEquals(SaveResult.SAVED, repository.reconcile(original.copy(
-            seats = correction.seats, playedAtMillis = correction.playedAtMillis,
-        )))
+        val correction = MatchCorrection(
+            original = original,
+            seats = original.seats.map { if (it.seat == Seat.EAST) it.copy(score = 45000) else it },
+            playedAtMillis = original.playedAtMillis - 60_000L,
+            ruleId = SAIKOUISEN_RULE_ID,
+        )
+        withDatabase { _, repository ->
+            assertEquals(CorrectionResult.RETRY, repository.correct(correction))
+        }
+        withDatabase { db, repository ->
+            assertEquals(SaveResult.SAVED, repository.reconcile(original))
+            assertEquals(CorrectionResult.RETRY, repository.reconcileCorrection(correction))
+            db.execute("DROP TRIGGER reject_north")
+            var commitObserved = false
+            val losingResult = RoomChronicleRepository(db) {
+                commitObserved = true
+                error("Commit result lost")
+            }
+            assertEquals(CorrectionResult.SAVED, losingResult.correct(correction))
+            assertTrue(commitObserved)
+        }
+        withDatabase { db, repository ->
+            assertEquals(CorrectionResult.SAVED, repository.reconcileCorrection(correction))
+            val matches = repository.history(INITIAL_LEAGUE_ID).associateBy { it.id }
+            assertEquals(setOf(original.id, untouched.id), matches.keys)
+            assertEquals(2, db.count("matches"))
+            assertEquals(8, db.count("match_seats"))
+            val saved = matches.getValue(original.id)
+            assertEquals(INITIAL_LEAGUE_ID, saved.leagueId)
+            assertEquals(original.savedAtMillis, saved.savedAtMillis)
+            assertEquals(correction.playedAtMillis, saved.playedAtMillis)
+            assertEquals(SAIKOUISEN_RULE_ID, saved.rule.id)
+            assertEquals(correction.seats, saved.seats.sortedBy { it.seat }.map { SeatScore(it.seat, it.player.id, it.score) })
+            assertEquals(1, saved.remainingDeposits)
+            assertEquals(SaveResult.SAVED, repository.reconcile(untouched))
+            assertEquals(INITIAL_RULE_ID, repository.currentRule().id)
+            val standings = calculateLeagueStandings(repository.standingsSource(INITIAL_LEAGUE_ID))
+            val pointsByPlayer = standings.rows.associate { it.player.id to it.pointsInTenths }
+            assertEquals(2, standings.matchCount)
+            assertEquals(listOf(310L, 680L, -60L, -940L), original.seats.map { pointsByPlayer.getValue(it.playerId) })
+        }
+    }
+
+    suspend fun correctsTheRuleAloneAndDetectsAThirdRuleAsAConflict() {
+        val original = withDatabase { db, repository ->
+            val original = match("rule-only", registerPlayers(repository))
+            assertEquals(SaveResult.SAVED, repository.save(original))
+            db.execute("INSERT INTO rules (id, name, calculation, first, second, third, fourth) VALUES ('new', 'New', '$M_LEAGUE_CALCULATION', 60, 0, -10, -30)")
+            assertEquals(CorrectionResult.SAVED, repository.correct(MatchCorrection(original, original.seats, ruleId = "new")))
+            original
+        }
+        withDatabase { _, repository ->
+            val updated = original.copy(ruleId = "new")
+            assertEquals(SaveResult.SAVED, repository.reconcile(updated))
+            val history = buildMatchHistory(repository.history(INITIAL_LEAGUE_ID), TimeZone.UTC)
+            assertEquals("+80.0 pt", history.single().matches.single().rows[1].points)
+            val stale = MatchCorrection(original, original.seats, ruleId = SAIKOUISEN_RULE_ID)
+            assertEquals(CorrectionResult.CONFLICT, repository.correct(stale))
+            assertEquals(CorrectionResult.CONFLICT, repository.reconcileCorrection(stale))
+            assertEquals(SaveResult.SAVED, repository.reconcile(updated))
+        }
     }
 
     private fun correctedSeats(original: MatchRecord): List<SeatScore> {

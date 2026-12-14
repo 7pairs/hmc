@@ -209,7 +209,20 @@ private fun HistoryCorrection(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("${editor.originalNumber}半荘目", style = MaterialTheme.typography.titleMedium)
-        Text("適用ルール ${editor.rule.name}")
+        RuleSelector("適用ルール", editor.rule, editor.rules, editor.canEdit, editor::selectRule)
+        if (editor.ruleChanged) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("適用ルールを変更しました", style = MaterialTheme.typography.titleSmall)
+                    Text("変更前のルール ${editor.originalRule.name}", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
         Text(editor.playedAtMillis.matchLocalTime(editor.timeZone).matchDateLabel())
         TextButton(enabled = editor.canEdit, onClick = {
             focusManager.clearFocus()
@@ -217,7 +230,12 @@ private fun HistoryCorrection(
         }) { Text("日時を変更") }
         Text("選手を入れ替えても、素点は席に残ります。")
         ScoreFields(editor.fields, editor.seats, editor.candidates, editor.canEdit, confirmation, editor::select)
-        editor.depositText?.let { DepositField(it, editor.canEdit, confirmation.depositError, editor::changeDeposit) }
+        editor.depositText?.let { deposit ->
+            DepositField(
+                deposit, editor.canEdit, confirmation.depositError, editor::changeDeposit,
+                hint = "残っていない場合は0を入力してください。".takeIf { deposit.isEmpty() },
+            )
+        }
         Button(enabled = editor.canEdit, onClick = {
             focusManager.clearFocus()
             editor.confirm()
@@ -225,6 +243,7 @@ private fun HistoryCorrection(
 
         ScoreResults(confirmation)
         if (editor.dateSaveError) Text(FUTURE_MATCH_DATE, color = MaterialTheme.colorScheme.error)
+        if (editor.ruleChanged) Text("適用ルールを${editor.rule.name}に変更して保存します。")
         Button(enabled = editor.canSave, onClick = {
             focusManager.clearFocus()
             scope.launch { state.saveCorrection() }

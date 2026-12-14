@@ -152,8 +152,8 @@ internal class RoomChronicleRepository(
                 if (seatsChanged && !validSeats(original.leagueId, updated.seats)) {
                     return@immediateTransaction CorrectionResult.RETRY
                 }
-                if (updated.playedAtMillis != original.playedAtMillis) {
-                    dao.updatePlayedAt(original.id, updated.playedAtMillis)
+                if (updated.ruleId != original.ruleId || updated.playedAtMillis != original.playedAtMillis) {
+                    dao.updateMatchRuleAndPlayedAt(original.id, updated.ruleId, updated.playedAtMillis)
                 }
                 if (seatsChanged) {
                     dao.deleteSeats(original.id)
@@ -210,6 +210,7 @@ internal class RoomChronicleRepository(
     }
 
     private fun MatchCorrection.updatedRecord() = original.copy(
+        ruleId = ruleId,
         playedAtMillis = playedAtMillis,
         seats = seats.sortedBy { it.seat },
     )

@@ -171,8 +171,8 @@ internal interface ChronicleDao {
     @Query("SELECT * FROM matches WHERE id = :id")
     suspend fun match(id: String): MatchEntity?
 
-    @Query("UPDATE matches SET playedAtMillis = :playedAtMillis WHERE id = :id")
-    suspend fun updatePlayedAt(id: String, playedAtMillis: Long)
+    @Query("UPDATE matches SET ruleId = :ruleId, playedAtMillis = :playedAtMillis WHERE id = :id")
+    suspend fun updateMatchRuleAndPlayedAt(id: String, ruleId: String, playedAtMillis: Long)
 
     @Query("SELECT * FROM match_seats WHERE matchId = :id")
     suspend fun seats(id: String): List<SeatEntity>
