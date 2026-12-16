@@ -5,6 +5,7 @@
 package blue.lions.hmc
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +23,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -29,11 +33,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
@@ -72,43 +82,61 @@ internal fun MatchHistoryScreen(state: ChronicleState, scope: CoroutineScope) {
         } else if (selected != null) {
             HistoryDetails(selected, state.correctionSaved, state::openCorrection)
         } else {
-            when (val history = state.history) {
-                HistoryLoad.Loading -> CircularProgressIndicator(Modifier.padding(16.dp))
-                HistoryLoad.Failed -> Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("半荘履歴を読み込めませんでした。", color = MaterialTheme.colorScheme.error)
-                    OutlinedButton(onClick = { scope.launch { state.retryHistory() } }) {
-                        Text("読み込み直す")
-                    }
-                }
-                is HistoryLoad.Ready -> if (history.days.isEmpty()) {
-                    Text("保存済みの半荘はありません", modifier = Modifier.padding(16.dp))
-                } else {
-                    MatchHistoryList(history.days, state)
-                }
-            }
+            MatchHistoryListing(state, scope)
         }
     }
 }
 
 @Composable
-private fun MatchHistoryList(days: List<HistoryDay>, state: ChronicleState) {
+private fun MatchHistoryListing(state: ChronicleState, scope: CoroutineScope) {
     val position = state.historyListPosition
     val listState = rememberLazyListState(position.index, position.offset)
-    val returnId = state.historyReturnMatchId
-    LaunchedEffect(returnId, days) {
-        if (returnId == null) return@LaunchedEffect
-        val layout = snapshotFlow { listState.layoutInfo }.first { it.visibleItemsInfo.isNotEmpty() }
-        val alreadyVisible = layout.visibleItemsInfo.any { item ->
-            item.key == "match:$returnId" && item.offset < layout.viewportEndOffset &&
-                item.offset + item.size > layout.viewportStartOffset
+    val display = state.historyPlayerDisplay
+    var displayAnchor by remember { mutableStateOf<String?>(null) }
+    HistoryPlayerDisplaySelector(display) { choice ->
+        if (choice != display) {
+            displayAnchor = displayAnchor ?: listState.layoutInfo.visibleMatches().firstOrNull()?.key as? String
+            state.selectHistoryPlayerDisplay(choice)
         }
-        if (!alreadyVisible) {
+    }
+
+    val days = when (val history = state.history) {
+        HistoryLoad.Loading -> {
+            CircularProgressIndicator(Modifier.padding(16.dp))
+            return
+        }
+        HistoryLoad.Failed -> {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("半荘履歴を読み込めませんでした。", color = MaterialTheme.colorScheme.error)
+                OutlinedButton(onClick = { scope.launch { state.retryHistory() } }) {
+                    Text("読み込み直す")
+                }
+            }
+            return
+        }
+        is HistoryLoad.Ready -> history.days
+    }
+    if (days.isEmpty()) {
+        Text("保存済みの半荘はありません", modifier = Modifier.padding(16.dp))
+        return
+    }
+
+    val returnId = state.historyReturnMatchId
+    val dateContentType = "date" to display
+    LaunchedEffect(returnId, displayAnchor, display, days) {
+        val anchorKey = displayAnchor ?: returnId?.let { "match:$it" } ?: return@LaunchedEffect
+        // Item types identify the display mode used for this layout, even if only a date is visible.
+        val layout = snapshotFlow { listState.layoutInfo }.first { info ->
+            info.visibleItemsInfo.any { it.contentType == display || it.contentType == dateContentType }
+        }
+        if (layout.visibleMatches().none { it.key == anchorKey }) {
+            val matchId = anchorKey.removePrefix("match:")
             var headerIndex = 0
             for (day in days) {
-                val matchIndex = day.matches.indexOfFirst { it.id == returnId }
+                val matchIndex = day.matches.indexOfFirst { it.id == matchId }
                 if (matchIndex >= 0) {
                     listState.scrollToItem(headerIndex + 1 + matchIndex)
                     break
@@ -116,12 +144,13 @@ private fun MatchHistoryList(days: List<HistoryDay>, state: ChronicleState) {
                 headerIndex += 1 + day.matches.size
             }
         }
-        state.finishHistoryReturn(returnId)
+        displayAnchor = null
+        returnId?.let(state::finishHistoryReturn)
     }
 
     LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
         for ((date, matches) in days) {
-            item(key = "date:$date") {
+            item(key = "date:$date", contentType = dateContentType) {
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
                     Text(
                         date.label(),
@@ -131,8 +160,8 @@ private fun MatchHistoryList(days: List<HistoryDay>, state: ChronicleState) {
                     )
                 }
             }
-            items(matches, key = { "match:${it.id}" }) { match ->
-                HistoryMatchRow(match) {
+            items(matches, key = { "match:${it.id}" }, contentType = { display }) { match ->
+                HistoryMatchRow(match, display) {
                     state.openHistoryMatch(
                         match.id,
                         HistoryListPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset),
@@ -143,22 +172,65 @@ private fun MatchHistoryList(days: List<HistoryDay>, state: ChronicleState) {
     }
 }
 
+private fun LazyListLayoutInfo.visibleMatches() = visibleItemsInfo.filter { item ->
+    (item.key as? String)?.startsWith("match:") == true &&
+        item.offset < viewportEndOffset && item.offset + item.size > viewportStartOffset
+}
+
 @Composable
-private fun HistoryMatchRow(match: HistoryMatch, onClick: () -> Unit) {
-    val leaders = match.leaders
+private fun HistoryPlayerDisplaySelector(display: HistoryPlayerDisplay, onSelect: (HistoryPlayerDisplay) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("選手名の表示", Modifier.padding(end = 12.dp))
+            Text(display.label, Modifier.weight(1f))
+            Text("▾", Modifier.clearAndSetSemantics {})
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            for (choice in HistoryPlayerDisplay.entries) {
+                DropdownMenuItem(
+                    modifier = Modifier.semantics { selected = choice == display },
+                    text = { Text(choice.label) },
+                    trailingIcon = if (choice == display) {
+                        { Text("✓", Modifier.clearAndSetSemantics {}) }
+                    } else null,
+                    onClick = {
+                        expanded = false
+                        onSelect(choice)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryMatchRow(match: HistoryMatch, display: HistoryPlayerDisplay, onClick: () -> Unit) {
     Surface(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text("${match.number}半荘目　${match.time}", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    if (leaders.size == 1) "1位" else "同着1位",
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Column {
-                    leaders.forEach { Text(it) }
+            when (display) {
+                HistoryPlayerDisplay.HIDDEN -> Unit
+                HistoryPlayerDisplay.TOP -> {
+                    val leaders = match.leaders
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            if (leaders.size == 1) "1位" else "同着1位",
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Column(Modifier.weight(1f)) {
+                            leaders.forEach { Text(it) }
+                        }
+                    }
+                }
+                HistoryPlayerDisplay.ALL -> for (player in match.playerRows(display)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${player.place}位", color = MaterialTheme.colorScheme.primary)
+                        Text(player.name, Modifier.weight(1f))
+                    }
                 }
             }
         }

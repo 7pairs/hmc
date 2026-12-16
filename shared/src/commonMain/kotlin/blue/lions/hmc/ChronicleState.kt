@@ -42,6 +42,7 @@ class ChronicleState internal constructor(
     private val now: () -> Long,
     draft: ChronicleTaskDraft? = null,
     private val historyTimeZone: () -> TimeZone = { TimeZone.currentSystemDefault() },
+    private val historyDisplayStorage: HistoryDisplayStorage? = null,
 ) {
     internal val fields = draft?.fields ?: Seat.entries.map { TextFieldState() }
     internal var screen by mutableStateOf(Screen.LOADING)
@@ -63,6 +64,12 @@ class ChronicleState internal constructor(
     internal var writingPlayer by mutableStateOf(false)
         private set
     internal var history by mutableStateOf<HistoryLoad>(HistoryLoad.Loading)
+        private set
+    internal var historyPlayerDisplay by mutableStateOf(
+        historyDisplayStorage?.read()?.let { value ->
+            HistoryPlayerDisplay.entries.firstOrNull { it.storedValue == value }
+        } ?: HistoryPlayerDisplay.TOP,
+    )
         private set
     internal var standings by mutableStateOf<StandingsLoad>(StandingsLoad.Loading)
         private set
@@ -461,6 +468,12 @@ class ChronicleState internal constructor(
 
     val isShowingHistory: Boolean
         get() = screen == Screen.HISTORY
+
+    internal fun selectHistoryPlayerDisplay(display: HistoryPlayerDisplay) {
+        if (historyPlayerDisplay == display) return
+        historyPlayerDisplay = display
+        historyDisplayStorage?.write?.invoke(display.storedValue)
+    }
 
     internal suspend fun openHistory() {
         if (!isShowingStandings) return

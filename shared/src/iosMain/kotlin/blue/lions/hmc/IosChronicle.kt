@@ -8,6 +8,7 @@ import androidx.room.Room
 import kotlinx.cinterop.ExperimentalForeignApi
 import platform.Foundation.NSApplicationSupportDirectory
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSUserDefaults
 import platform.Foundation.NSUserDomainMask
 
 @OptIn(ExperimentalForeignApi::class)
@@ -20,7 +21,14 @@ fun createIosContainer(): AppContainer {
         error = null,
     )
     val path = checkNotNull(directory?.path) + "/" + CHRONICLE_FILENAME
-    return AppContainer(openIosChronicle(path))
+    val preferences = NSUserDefaults.standardUserDefaults
+    return AppContainer(
+        openIosChronicle(path),
+        HistoryDisplayStorage(
+            read = { preferences.stringForKey(HISTORY_PLAYER_DISPLAY_KEY) },
+            write = { preferences.setObject(it, forKey = HISTORY_PLAYER_DISPLAY_KEY) },
+        ),
+    )
 }
 
 internal fun openIosChronicle(path: String): ChronicleDatabase =
