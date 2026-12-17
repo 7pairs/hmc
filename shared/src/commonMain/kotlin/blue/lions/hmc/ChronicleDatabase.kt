@@ -240,11 +240,17 @@ internal fun openChronicle(builder: RoomDatabase.Builder<ChronicleDatabase>): Ch
         })
         .build()
 
-class AppContainer internal constructor(database: ChronicleDatabase) {
+class AppContainer internal constructor(
+    database: ChronicleDatabase,
+    private val historyDisplayStorage: HistoryDisplayStorage,
+) {
     internal val repository: ChronicleRepository = RoomChronicleRepository(database)
 
     fun createState(): ChronicleState = createState(draft = null)
 
     internal fun createState(draft: ChronicleTaskDraft?): ChronicleState =
-        ChronicleState(repository, { Uuid.random().toString() }, { Clock.System.now().toEpochMilliseconds() }, draft)
+        ChronicleState(
+            repository, { Uuid.random().toString() }, { Clock.System.now().toEpochMilliseconds() }, draft,
+            historyDisplayStorage = historyDisplayStorage,
+        )
 }

@@ -19,6 +19,16 @@ internal sealed interface HistoryLoad {
 internal data class HistoryDay(val date: LocalDate, val matches: List<HistoryMatch>)
 internal data class HistoryListPosition(val index: Int = 0, val offset: Int = 0)
 
+internal enum class HistoryPlayerDisplay(val storedValue: String, val label: String) {
+    HIDDEN("hidden", "表示しない"),
+    TOP("top", "トップのみ"),
+    ALL("all", "4人を着順で表示"),
+}
+
+internal class HistoryDisplayStorage(val read: () -> String?, val write: (String) -> Unit)
+
+internal const val HISTORY_PLAYER_DISPLAY_KEY = "history_player_display"
+
 internal data class HistoryMatch(
     val saved: SavedMatch,
     val date: LocalDate,
@@ -29,7 +39,14 @@ internal data class HistoryMatch(
     val id: String get() = saved.id
 
     val leaders: List<String>
-        get() = rows.filter { it.place == 1 }.map { it.name }
+        get() = playerRows(HistoryPlayerDisplay.TOP).map { it.name }
+
+    fun playerRows(display: HistoryPlayerDisplay): List<ScoreResultRow> = when (display) {
+        HistoryPlayerDisplay.HIDDEN -> emptyList()
+        HistoryPlayerDisplay.TOP -> rows.filter { it.place == 1 }
+        // The rows are in seat order, which the stable sort preserves for ties.
+        HistoryPlayerDisplay.ALL -> rows.sortedBy { it.place }
+    }
 }
 
 internal fun buildMatchHistory(matches: List<SavedMatch>, timeZone: TimeZone): List<HistoryDay> =

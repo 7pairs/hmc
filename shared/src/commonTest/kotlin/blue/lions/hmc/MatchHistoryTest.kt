@@ -71,6 +71,12 @@ class MatchHistoryTest {
         val result = buildMatchHistory(listOf(saved.copy(seats = saved.seats.reversed())), tokyo)
             .single().matches.single()
         assertEquals(listOf("A changed", "C"), result.leaders)
+        assertEquals(listOf("A changed", "C"), result.playerRows(HistoryPlayerDisplay.TOP).map { it.name })
+        assertEquals(emptyList(), result.playerRows(HistoryPlayerDisplay.HIDDEN))
+        assertEquals(
+            listOf("A changed" to 1, "C" to 1, "D" to 3, "B" to 4),
+            result.playerRows(HistoryPlayerDisplay.ALL).map { it.name to it.place },
+        )
         assertEquals(listOf("A changed", "B", "C", "D"), result.rows.map { it.name })
         assertEquals(listOf("35,000", "10,000", "35,000", "20,000"), result.rows.map { it.score })
         assertEquals(listOf(1, 4, 1, 3), result.rows.map { it.place })

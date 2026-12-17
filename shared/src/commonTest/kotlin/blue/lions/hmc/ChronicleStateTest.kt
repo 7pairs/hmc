@@ -26,8 +26,11 @@ class ChronicleStateTest {
     private var issuedIds = 0
     private var now = 42L
     private var timeZone = TimeZone.of("Asia/Tokyo")
+    private var storedHistoryDisplay: String? = null
+    private val historyDisplayStorage = HistoryDisplayStorage({ storedHistoryDisplay }, { storedHistoryDisplay = it })
     private val state = ChronicleState(
         repository, { "match-${++issuedIds}" }, { now }, historyTimeZone = { timeZone },
+        historyDisplayStorage = historyDisplayStorage,
     )
 
     @Test
@@ -392,6 +395,43 @@ class ChronicleStateTest {
         oldRead.resume(LeagueStandingsSource(repository.roster, emptyList()))
         restoring.check()
         assertEquals(Screen.SCORES, restored.screen)
+    }
+
+    @Test
+    fun `defaults to top players when the history display preference is absent or unknown`() {
+        assertEquals(HistoryPlayerDisplay.TOP, state.historyPlayerDisplay)
+        storedHistoryDisplay = "unknown"
+        val restored = ChronicleState(repository, { "unused" }, { now }, historyDisplayStorage = historyDisplayStorage)
+        assertEquals(HistoryPlayerDisplay.TOP, restored.historyPlayerDisplay)
+    }
+
+    @Test
+    fun `restores the last player display choice from preferences when recreating state`() {
+        for (display in HistoryPlayerDisplay.entries) {
+            state.selectHistoryPlayerDisplay(display)
+            assertEquals(display, state.historyPlayerDisplay)
+            val restored = ChronicleState(repository, { "unused" }, { now }, historyDisplayStorage = historyDisplayStorage)
+            assertEquals(display, restored.historyPlayerDisplay)
+        }
+    }
+
+    @Test
+    fun `uses the latest display preference when pending history finishes loading`() = immediate {
+        loadRoster()
+        repository.pauseHistory = true
+        val pending = start { state.openHistory() }
+
+        state.selectHistoryPlayerDisplay(HistoryPlayerDisplay.HIDDEN)
+        assertEquals(HistoryPlayerDisplay.HIDDEN, state.historyPlayerDisplay)
+        state.selectHistoryPlayerDisplay(HistoryPlayerDisplay.ALL)
+        repository.historyRequests.single().resume(listOf(historyMatch("pending")))
+        pending.check()
+
+        assertEquals(HistoryPlayerDisplay.ALL, state.historyPlayerDisplay)
+        val match = assertIs<HistoryLoad.Ready>(state.history).days.single().matches.single()
+        assertEquals(listOf("B", "D", "A", "C"), match.playerRows(state.historyPlayerDisplay).map { it.name })
+        assertTrue(repository.saves.isEmpty())
+        assertTrue(repository.corrections.isEmpty())
     }
 
     @Test
