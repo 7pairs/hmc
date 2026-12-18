@@ -52,6 +52,21 @@ class IosChroniclePersistenceTest {
         correctsTheRuleAloneAndDetectsAThirdRuleAsAConflict()
     }
 
+    @Test
+    fun deletesOnlyTheRequestedDuplicateAndPreservesOtherLeagues() = exercise {
+        deletesOnlyTheRequestedDuplicateAndUpdatesLeagueCounts()
+    }
+
+    @Test
+    fun refusesToDeleteARecordChangedAfterConfirmation() = exercise {
+        refusesDeletionAfterAnySingleFieldOfTheConfirmedRecordChanges()
+    }
+
+    @Test
+    fun rollsBackInterruptedDeletionAndReconcilesLostCommitResults() = exercise {
+        rollsBackDeletionAndRecognizesACommitWhenItsResultIsLost()
+    }
+
     @OptIn(ExperimentalForeignApi::class)
     private fun exercise(test: suspend ChroniclePersistenceChecks.() -> Unit) = runBlocking {
         val directory = NSTemporaryDirectory() + "chronicle-test-" + Uuid.random()

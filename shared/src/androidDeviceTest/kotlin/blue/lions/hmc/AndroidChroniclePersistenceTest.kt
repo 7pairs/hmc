@@ -50,6 +50,21 @@ class AndroidChroniclePersistenceTest {
         correctsTheRuleAloneAndDetectsAThirdRuleAsAConflict()
     }
 
+    @Test
+    fun deletesOnlyTheRequestedDuplicateAndPreservesOtherLeagues() = exercise {
+        deletesOnlyTheRequestedDuplicateAndUpdatesLeagueCounts()
+    }
+
+    @Test
+    fun refusesToDeleteARecordChangedAfterConfirmation() = exercise {
+        refusesDeletionAfterAnySingleFieldOfTheConfirmedRecordChanges()
+    }
+
+    @Test
+    fun rollsBackInterruptedDeletionAndReconcilesLostCommitResults() = exercise {
+        rollsBackDeletionAndRecognizesACommitWhenItsResultIsLost()
+    }
+
     private fun exercise(test: suspend ChroniclePersistenceChecks.() -> Unit) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.cacheDir, "chronicle-test-${kotlin.uuid.Uuid.random()}")

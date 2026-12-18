@@ -13,6 +13,7 @@ import kotlin.uuid.Uuid
 
 internal class RoomChronicleRepository(
     private val database: ChronicleDatabase,
+    private val afterDeletionCommit: () -> Unit = {},
     private val afterCorrectionCommit: () -> Unit = {},
 ) : ChronicleRepository {
     private val dao = database.chronicle()
@@ -188,6 +189,35 @@ internal class RoomChronicleRepository(
     } catch (error: Exception) {
         if (error is CancellationException) throw error
         CorrectionResult.UNKNOWN
+    }
+
+    override suspend fun deleteMatch(record: MatchRecord): DeletionResult = try {
+        val result = database.useWriterConnection { connection ->
+            connection.immediateTransaction {
+                when (compareRecord(record)) {
+                    SaveResult.MISSING -> DeletionResult.MISSING
+                    SaveResult.CONFLICT -> DeletionResult.CONFLICT
+                    SaveResult.SAVED -> {
+                        dao.deleteSeats(record.id)
+                        dao.deleteMatch(record.id, record.leagueId)
+                        DeletionResult.DELETED
+                    }
+                    SaveResult.UNKNOWN -> error("Comparison did not return a record state")
+                }
+            }
+        }
+        if (result == DeletionResult.DELETED) afterDeletionCommit()
+        result
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        reconcileDeletion(record)
+    }
+
+    override suspend fun reconcileDeletion(record: MatchRecord): DeletionResult = when (reconcile(record)) {
+        SaveResult.MISSING -> DeletionResult.DELETED
+        SaveResult.SAVED -> DeletionResult.RETRY
+        SaveResult.CONFLICT -> DeletionResult.CONFLICT
+        SaveResult.UNKNOWN -> DeletionResult.UNKNOWN
     }
 
     private suspend fun validSeats(leagueId: String, seats: List<SeatScore>): Boolean {

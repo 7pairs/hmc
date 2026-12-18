@@ -15,19 +15,29 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import kotlin.time.Clock
+import kotlin.time.Instant
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 internal class HistoryScreenCheck(private val repository: ChronicleRepository) {
+    private data class DeletionFixture(val target: MatchRecord, val neighbors: List<MatchRecord>)
+
     private val saveGate = CompletableDeferred<SaveResult>()
     private val reconcileGate = CompletableDeferred<SaveResult>()
+    private val deletionGate = CompletableDeferred<Unit>()
+    private val deletionLookupGate = CompletableDeferred<Unit>()
     private var failNextRead = false
     private var uncertainCorrectionId: String? = null
     private var failNextCorrectionLookup = false
+    private var deletionFixture: DeletionFixture? = null
+    private var deletionRequest: MatchRecord? = null
+    private var checkingDeletion = false
+    private var recreatingPhase by mutableStateOf<DeletionState?>(null)
+    private var previousHost by mutableStateOf<String?>(null)
     private var ready by mutableStateOf(false)
-    private var preparingCorrection by mutableStateOf(false)
+    private var preparingHistory by mutableStateOf(false)
     private val state = ChronicleState(
         object : ChronicleRepository by repository {
             override suspend fun save(record: MatchRecord): SaveResult = saveGate.await()
@@ -48,6 +58,30 @@ internal class HistoryScreenCheck(private val repository: ChronicleRepository) {
                     return CorrectionResult.UNKNOWN
                 }
                 return repository.reconcileCorrection(correction)
+            }
+
+            override suspend fun deleteMatch(record: MatchRecord): DeletionResult {
+                if (record.id != deletionFixture?.target?.id) return repository.deleteMatch(record)
+                check(deletionRequest == null) { "削除要求が重複しました。" }
+                deletionRequest = record
+                deletionGate.await()
+                check(repository.deleteMatch(record) == DeletionResult.DELETED)
+                return DeletionResult.UNKNOWN
+            }
+
+            override suspend fun reconcileDeletion(record: MatchRecord): DeletionResult {
+                val fixture = deletionFixture
+                if (fixture == null || record.id != fixture.target.id) return repository.reconcileDeletion(record)
+                check(deletionRequest == record && !checkingDeletion) { "最初の削除要求と異なるか、照合が重複しました。" }
+                checkingDeletion = true
+                deletionLookupGate.await()
+                val result = repository.reconcileDeletion(record)
+                check(result == DeletionResult.DELETED)
+                for (neighbor in fixture.neighbors) {
+                    check(repository.deleteMatch(neighbor) == DeletionResult.DELETED)
+                }
+                failNextRead = true
+                return result
             }
 
             override suspend fun history(leagueId: String): List<SavedMatch> {
@@ -84,9 +118,9 @@ internal class HistoryScreenCheck(private val repository: ChronicleRepository) {
         }
     }
 
-    private fun prepareCorrection(scope: CoroutineScope) {
-        if (preparingCorrection || state.screen != Screen.SCORES || !state.canEdit) return
-        preparingCorrection = true
+    private fun prepareHistory(scope: CoroutineScope, deletion: Boolean = false) {
+        if (preparingHistory || state.screen != Screen.SCORES || !state.canEdit) return
+        preparingHistory = true
         scope.launch {
             try {
                 val scores = listOf(35000, 40000, 15000, 10000)
@@ -94,20 +128,34 @@ internal class HistoryScreenCheck(private val repository: ChronicleRepository) {
                     Uuid.random().toString(), Clock.System.now().toEpochMilliseconds(), INITIAL_LEAGUE_ID, INITIAL_RULE_ID,
                     Seat.entries.mapIndexed { index, seat -> SeatScore(seat, state.players[index].id, scores[index]) },
                 )
-                check(repository.save(record) == SaveResult.SAVED)
-                uncertainCorrectionId = record.id
+                if (deletion) {
+                    deletionFixture = prepareDeletion(record)
+                } else {
+                    check(repository.save(record) == SaveResult.SAVED)
+                    uncertainCorrectionId = record.id
+                }
                 state.back()
                 state.discardScore()
                 state.openHistory()
+                deletionFixture?.let { state.openHistoryMatch(it.target.id, HistoryListPosition(12, 0)) }
             } finally {
-                preparingCorrection = false
+                preparingHistory = false
             }
         }
     }
 
+    private suspend fun prepareDeletion(record: MatchRecord): DeletionFixture {
+        val noon = Instant.parse("2026-12-07T03:00:00Z").toEpochMilliseconds()
+        val day = List(16) { index ->
+            record.copy(id = "${record.id}-$index", playedAtMillis = noon + index * 60_000L)
+        }
+        for (match in day) check(repository.save(match) == SaveResult.SAVED)
+        return DeletionFixture(day[4], listOf(day[3], day[5]))
+    }
+
     @Composable
-    fun Content(scope: CoroutineScope) {
-        if (!ready || preparingCorrection) {
+    fun Content(scope: CoroutineScope, hostId: String, onRecreate: () -> Unit) {
+        if (!ready || preparingHistory) {
             Text("検証の準備中", modifier = Modifier.safeDrawingPadding())
             return
         }
@@ -118,15 +166,18 @@ internal class HistoryScreenCheck(private val repository: ChronicleRepository) {
                     SaveState.IDLE -> {
                         Button(onClick = {
                             scope.launch {
-                                if (preparingCorrection || state.screen != Screen.SCORES || !state.canEdit) return@launch
+                                if (preparingHistory || state.screen != Screen.SCORES || !state.canEdit) return@launch
                                 failNextRead = true
                                 state.back()
                                 state.discardScore()
                                 state.openHistory()
                             }
                         }) { Text("履歴の読み込み失敗を再現する") }
-                        Button(onClick = { prepareCorrection(scope) }) {
+                        Button(onClick = { prepareHistory(scope) }) {
                             Text("訂正の成否不明を再現する")
+                        }
+                        Button(onClick = { prepareHistory(scope, deletion = true) }) {
+                            Text("削除と照合の画面再生成を試す")
                         }
                     }
                     SaveState.WORKING -> Button(onClick = { saveGate.complete(SaveResult.UNKNOWN) }) {
@@ -138,7 +189,27 @@ internal class HistoryScreenCheck(private val repository: ChronicleRepository) {
                     else -> Unit
                 }
             }
+            DeletionRecreationControls(hostId, onRecreate)
             App(state, scope)
+        }
+    }
+
+    @Composable
+    private fun DeletionRecreationControls(hostId: String, onRecreate: () -> Unit) {
+        val phase = state.deletionState ?: return
+        if (deletionFixture == null || (phase != DeletionState.DELETING && phase != DeletionState.CHECKING)) return
+        if (phase != recreatingPhase) {
+            Button(onClick = {
+                recreatingPhase = phase
+                previousHost = hostId
+                onRecreate()
+            }) { Text("画面を作り直す") }
+        } else if (hostId != previousHost) {
+            val deleting = phase == DeletionState.DELETING
+            Text(if (deleting) "新しい画面で削除中" else "新しい画面で照合中")
+            Button(onClick = {
+                if (deleting) deletionGate.complete(Unit) else deletionLookupGate.complete(Unit)
+            }) { Text(if (deleting) "削除を進める" else "照合を進める") }
         }
     }
 }

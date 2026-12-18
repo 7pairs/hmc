@@ -180,6 +180,9 @@ internal interface ChronicleDao {
     @Query("DELETE FROM match_seats WHERE matchId = :id")
     suspend fun deleteSeats(id: String)
 
+    @Query("DELETE FROM matches WHERE id = :id AND leagueId = :leagueId")
+    suspend fun deleteMatch(id: String, leagueId: String)
+
     @Insert
     suspend fun insertMatch(match: MatchEntity)
 

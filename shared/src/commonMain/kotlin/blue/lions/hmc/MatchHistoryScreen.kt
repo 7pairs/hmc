@@ -22,12 +22,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,14 +58,55 @@ import kotlinx.coroutines.launch
 internal fun MatchHistoryScreen(state: ChronicleState, scope: CoroutineScope) {
     val selected = state.selectedHistoryMatch
     val correction = state.correction
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+    val snackbars = remember { SnackbarHostState() }
+    LaunchedEffect(state.deletionSucceeded) {
+        if (state.deletionSucceeded) {
+            snackbars.showSnackbar("半荘を削除しました", duration = SnackbarDuration.Short)
+            state.dismissDeletionSuccess()
+        }
+    }
+    Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+        MatchHistoryContent(state, scope)
+        SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter))
+    }
+    if (selected != null && correction == null && state.showDeletionConfirmation) {
+        AlertDialog(
+            onDismissRequest = state::dismissDeletionConfirmation,
+            title = { Text("半荘を削除しますか？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${selected.date.label()} ${selected.number}半荘目 ${selected.time}")
+                    Text("削除すると元に戻せません。")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { scope.launch { state.deleteHistoryMatch() } },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("削除する")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = state::dismissDeletionConfirmation) { Text("キャンセル") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun MatchHistoryContent(state: ChronicleState, scope: CoroutineScope) {
+    val selected = state.selectedHistoryMatch
+    val correction = state.correction
+    Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TextButton(
-                enabled = correction?.state !in setOf(CorrectionState.SAVING, CorrectionState.CHECKING, CorrectionState.RELOADING),
+                enabled = state.deletionState?.isBusy != true &&
+                    correction?.state !in setOf(CorrectionState.SAVING, CorrectionState.CHECKING, CorrectionState.RELOADING),
                 onClick = { scope.launch { state.back() } },
             ) { Text("戻る") }
             Text(
@@ -80,7 +125,8 @@ internal fun MatchHistoryScreen(state: ChronicleState, scope: CoroutineScope) {
             CorrectionStatus(correction.state, state, scope)
             HistoryCorrection(correction, state, scope)
         } else if (selected != null) {
-            HistoryDetails(selected, state.correctionSaved, state::openCorrection)
+            state.deletionState?.let { DeletionStatus(it, state, scope) }
+            HistoryDetails(selected, state)
         } else {
             MatchHistoryListing(state, scope)
         }
@@ -89,18 +135,24 @@ internal fun MatchHistoryScreen(state: ChronicleState, scope: CoroutineScope) {
 
 @Composable
 private fun MatchHistoryListing(state: ChronicleState, scope: CoroutineScope) {
-    val position = state.historyListPosition
-    val listState = rememberLazyListState(position.index, position.offset)
+    val history = state.history
+    val days = (history as? HistoryLoad.Ready)?.days.orEmpty()
+    val listState = if (days.isNotEmpty()) {
+        val position = state.historyListPosition
+        rememberLazyListState(position.index, position.offset)
+    } else {
+        null
+    }
     val display = state.historyPlayerDisplay
     var displayAnchor by remember { mutableStateOf<String?>(null) }
     HistoryPlayerDisplaySelector(display) { choice ->
         if (choice != display) {
-            displayAnchor = displayAnchor ?: listState.layoutInfo.visibleMatches().firstOrNull()?.key as? String
+            displayAnchor = displayAnchor ?: listState?.layoutInfo?.visibleMatches()?.firstOrNull()?.key as? String
             state.selectHistoryPlayerDisplay(choice)
         }
     }
 
-    val days = when (val history = state.history) {
+    when (history) {
         HistoryLoad.Loading -> {
             CircularProgressIndicator(Modifier.padding(16.dp))
             return
@@ -117,9 +169,9 @@ private fun MatchHistoryListing(state: ChronicleState, scope: CoroutineScope) {
             }
             return
         }
-        is HistoryLoad.Ready -> history.days
+        is HistoryLoad.Ready -> Unit
     }
-    if (days.isEmpty()) {
+    if (listState == null) {
         Text("保存済みの半荘はありません", modifier = Modifier.padding(16.dp))
         return
     }
@@ -127,7 +179,7 @@ private fun MatchHistoryListing(state: ChronicleState, scope: CoroutineScope) {
     val returnId = state.historyReturnMatchId
     val dateContentType = "date" to display
     LaunchedEffect(returnId, displayAnchor, display, days) {
-        val anchorKey = displayAnchor ?: returnId?.let { "match:$it" } ?: return@LaunchedEffect
+        val anchorKey = returnId?.let { "match:$it" } ?: displayAnchor ?: return@LaunchedEffect
         // Item types identify the display mode used for this layout, even if only a date is visible.
         val layout = snapshotFlow { listState.layoutInfo }.first { info ->
             info.visibleItemsInfo.any { it.contentType == display || it.contentType == dateContentType }
@@ -239,7 +291,8 @@ private fun HistoryMatchRow(match: HistoryMatch, display: HistoryPlayerDisplay, 
 }
 
 @Composable
-private fun HistoryDetails(match: HistoryMatch, correctionSaved: Boolean, onCorrect: () -> Unit) {
+private fun HistoryDetails(match: HistoryMatch, state: ChronicleState) {
+    val actionsEnabled = state.deletionState == null && !state.showDeletionConfirmation
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -250,7 +303,7 @@ private fun HistoryDetails(match: HistoryMatch, correctionSaved: Boolean, onCorr
             Text("適用ルール ${match.saved.rule.name}")
             match.saved.remainingDeposits?.let { Text("残り供託 ${it}本") }
         }
-        if (correctionSaved) item { Text("訂正を保存しました") }
+        if (state.correctionSaved) item { Text("訂正を保存しました") }
         items(Seat.entries, key = { it.name }) { seat ->
             val row = match.rows[seat.ordinal]
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -260,7 +313,48 @@ private fun HistoryDetails(match: HistoryMatch, correctionSaved: Boolean, onCorr
             }
         }
         item {
-            OutlinedButton(onClick = onCorrect) { Text("半荘を訂正") }
+            OutlinedButton(onClick = state::openCorrection, enabled = actionsEnabled) { Text("半荘を訂正") }
+        }
+        item {
+            TextButton(
+                onClick = state::openDeletionConfirmation,
+                enabled = actionsEnabled,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) {
+                Text("半荘を削除")
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeletionStatus(status: DeletionState, state: ChronicleState, scope: CoroutineScope) {
+    val message = when (status) {
+        DeletionState.DELETING -> "半荘を削除中"
+        DeletionState.CHECKING -> "削除結果を確認中"
+        DeletionState.RELOADING -> "半荘を読み込み中"
+        DeletionState.RETRY -> "半荘を削除できませんでした。"
+        DeletionState.UNKNOWN -> "削除結果を確認できませんでした。"
+        DeletionState.CONFLICT -> "半荘の記録が更新されました。"
+        DeletionState.RELOAD_FAILED -> "半荘を読み込めませんでした。"
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(message, color = if (status.isBusy) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error)
+        when (status) {
+            DeletionState.RETRY -> OutlinedButton(onClick = state::openDeletionConfirmation) {
+                Text("もう一度削除する")
+            }
+            DeletionState.UNKNOWN -> OutlinedButton(onClick = { scope.launch { state.reconcileDeletion() } }) {
+                Text("削除結果を確認")
+            }
+            DeletionState.CONFLICT, DeletionState.RELOAD_FAILED ->
+                OutlinedButton(onClick = { scope.launch { state.reopenAfterDeletionConflict() } }) {
+                    Text("半荘を開き直す")
+                }
+            DeletionState.DELETING, DeletionState.CHECKING, DeletionState.RELOADING -> Unit
         }
     }
 }

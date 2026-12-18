@@ -24,11 +24,7 @@ internal class MatchCorrectionState(
     private val ordered = match.saved.seats.sortedBy { it.seat }
     val originalRule = match.saved.rule
     private val originalDeposit = match.saved.remainingDeposits?.toString()
-    private val original = MatchRecord(
-        match.id, match.saved.savedAtMillis, match.saved.leagueId, originalRule.id,
-        ordered.map { SeatScore(it.seat, it.player.id, it.score) },
-        match.saved.playedAtMillis,
-    )
+    private val original = match.saved.toMatchRecord()
     private val playersById = (players + ordered.map { it.player }).associateBy { it.id }
     val candidates = players
     private val names = playersById.mapValues { (_, player) -> player.name }
