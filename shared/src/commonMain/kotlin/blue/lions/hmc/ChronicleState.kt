@@ -14,7 +14,7 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 
 internal enum class Screen { LOADING, LOAD_FAILED, LEAGUES, LEAGUE_NAME, LEAGUE_RULE, PLAYERS, PLAYER_NAME, MEMBER_PICKER, SCORES, HISTORY, STANDINGS }
-internal enum class SaveState { IDLE, WORKING, SAVED, FAILED, UNKNOWN, CHECKING, CONFLICT }
+internal enum class SaveState { IDLE, WORKING, SAVED, FAILED, UNKNOWN, CHECKING, CONFLICT, DELETED }
 internal enum class DeletionState {
     DELETING, CHECKING, RETRY, UNKNOWN, CONFLICT, RELOADING, RELOAD_FAILED;
 
@@ -425,10 +425,11 @@ class ChronicleState internal constructor(
             Screen.HISTORY -> backFromHistory()
             Screen.SCORES -> {
                 if (showScoreDiscard) return
-                if (!canEdit && saveState != SaveState.CONFLICT) return
+                val cannotReuseRequest = saveState == SaveState.CONFLICT || saveState == SaveState.DELETED
+                if (!canEdit && !cannotReuseRequest) return
                 if (seats.any { it != null } || fields.any { it.text.isNotEmpty() } ||
                     specifiedPlayedAtMillis != null || appliedRule?.id != initialRuleId || depositText != "0" ||
-                    saveState == SaveState.CONFLICT
+                    cannotReuseRequest
                 ) {
                     showScoreDiscard = true
                 } else {
@@ -932,6 +933,7 @@ class ChronicleState internal constructor(
             SaveResult.MISSING -> SaveState.FAILED
             SaveResult.UNKNOWN -> SaveState.UNKNOWN
             SaveResult.CONFLICT -> SaveState.CONFLICT
+            SaveResult.DELETED -> SaveState.DELETED
             SaveResult.SAVED -> {
                 resetScore()
                 SaveState.SAVED

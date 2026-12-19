@@ -54,7 +54,7 @@ internal fun SavedMatch.toMatchRecord() = MatchRecord(
 )
 
 internal enum class NameResult { SAVED, EMPTY, DUPLICATE, FAILED }
-internal enum class SaveResult { SAVED, MISSING, UNKNOWN, CONFLICT }
+internal enum class SaveResult { SAVED, MISSING, UNKNOWN, CONFLICT, DELETED }
 internal enum class CorrectionResult { SAVED, RETRY, UNKNOWN, CONFLICT }
 internal enum class DeletionResult { DELETED, MISSING, RETRY, UNKNOWN, CONFLICT }
 internal data class MatchCorrection(

@@ -310,6 +310,24 @@ class ChronicleStateTest {
     }
 
     @Test
+    fun `blocks retry and allows discarding the input when a pending save was deleted`() = immediate {
+        prepareMatch()
+        repository.saveResult = SaveResult.UNKNOWN
+        repository.lookup = SaveResult.DELETED
+        state.save()
+        state.reconcile()
+        assertEquals(SaveState.DELETED, state.saveState)
+        assertEquals(listOf(repository.saves.single()), repository.lookups)
+        assertFalse(state.canSave)
+        state.save()
+        assertEquals(1, repository.saves.size)
+        state.back()
+        assertTrue(state.showScoreDiscard)
+        state.discardScore()
+        assertEquals(Screen.STANDINGS, state.screen)
+    }
+
+    @Test
     fun `ignores a concurrent save and retries with the original request and confirmed rule`() = immediate {
         prepareMatch()
         repository.rule = repository.rule.copy(id = "rule-b")

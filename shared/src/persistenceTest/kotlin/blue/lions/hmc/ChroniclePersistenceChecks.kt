@@ -627,6 +627,7 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
         withDatabase { db, repository ->
             assertEquals(SaveResult.SAVED, repository.reconcile(original))
             assertEquals(DeletionResult.RETRY, repository.reconcileDeletion(original))
+            assertEquals(0, db.count("deleted_matches"))
             db.execute("DROP TRIGGER reject_match_delete")
             var commitObserved = false
             val losingResult = RoomChronicleRepository(db, afterDeletionCommit = {
@@ -638,10 +639,17 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
         }
         withDatabase { db, repository ->
             assertEquals(DeletionResult.DELETED, repository.reconcileDeletion(original))
+            assertEquals(SaveResult.DELETED, repository.reconcile(original))
+            assertEquals(SaveResult.DELETED, repository.save(original))
+            assertEquals(SaveResult.DELETED, repository.save(original.copy(playedAtMillis = original.playedAtMillis + 1)))
             assertEquals(0, db.count("matches"))
             assertEquals(0, db.count("match_seats"))
             assertEquals(0, repository.leagues().single().matchCount)
             assertEquals(0, calculateLeagueStandings(repository.standingsSource(INITIAL_LEAGUE_ID)).matchCount)
+
+            val newRecord = original.copy(id = "never-saved")
+            assertEquals(SaveResult.MISSING, repository.reconcile(newRecord))
+            assertEquals(SaveResult.SAVED, repository.save(newRecord))
         }
     }
 
@@ -695,6 +703,7 @@ internal fun recreateLegacyDatabase(path: String, version: Int) {
         else -> error("Unsupported legacy schema version: $version")
     }
     BundledSQLiteDriver().open(path).use { legacy ->
+        legacy.execSQL("DROP TABLE deleted_matches")
         legacy.execSQL("DELETE FROM rules WHERE id = '$SAIKOUISEN_RULE_ID'")
         legacy.prepare("SELECT count(*) FROM rules WHERE id = '$SAIKOUISEN_RULE_ID'").use {
             assertTrue(it.step())

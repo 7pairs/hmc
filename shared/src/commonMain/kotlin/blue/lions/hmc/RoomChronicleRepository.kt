@@ -195,9 +195,10 @@ internal class RoomChronicleRepository(
         val result = database.useWriterConnection { connection ->
             connection.immediateTransaction {
                 when (compareRecord(record)) {
-                    SaveResult.MISSING -> DeletionResult.MISSING
+                    SaveResult.MISSING, SaveResult.DELETED -> DeletionResult.MISSING
                     SaveResult.CONFLICT -> DeletionResult.CONFLICT
                     SaveResult.SAVED -> {
+                        dao.insertDeletedMatch(DeletedMatchEntity(record.id))
                         dao.deleteSeats(record.id)
                         dao.deleteMatch(record.id, record.leagueId)
                         DeletionResult.DELETED
@@ -214,7 +215,7 @@ internal class RoomChronicleRepository(
     }
 
     override suspend fun reconcileDeletion(record: MatchRecord): DeletionResult = when (reconcile(record)) {
-        SaveResult.MISSING -> DeletionResult.DELETED
+        SaveResult.MISSING, SaveResult.DELETED -> DeletionResult.DELETED
         SaveResult.SAVED -> DeletionResult.RETRY
         SaveResult.CONFLICT -> DeletionResult.CONFLICT
         SaveResult.UNKNOWN -> DeletionResult.UNKNOWN
@@ -229,7 +230,8 @@ internal class RoomChronicleRepository(
     }
 
     private suspend fun compareRecord(record: MatchRecord): SaveResult {
-        val existing = dao.match(record.id) ?: return SaveResult.MISSING
+        val existing = dao.match(record.id)
+            ?: return if (dao.isMatchDeleted(record.id)) SaveResult.DELETED else SaveResult.MISSING
         return if (existing == record.matchEntity() &&
             dao.seats(record.id).sortedBy { it.seat } == record.seatEntities().sortedBy { it.seat }
         ) {

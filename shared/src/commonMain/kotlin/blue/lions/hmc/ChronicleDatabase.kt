@@ -74,6 +74,9 @@ internal data class MatchEntity(
     @ColumnInfo(defaultValue = "0") val playedAtMillis: Long = savedAtMillis,
 )
 
+@Entity(tableName = "deleted_matches")
+internal data class DeletedMatchEntity(@PrimaryKey val id: String)
+
 @Entity(
     tableName = "match_seats",
     primaryKeys = ["matchId", "seat"],
@@ -171,6 +174,12 @@ internal interface ChronicleDao {
     @Query("SELECT * FROM matches WHERE id = :id")
     suspend fun match(id: String): MatchEntity?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM deleted_matches WHERE id = :id)")
+    suspend fun isMatchDeleted(id: String): Boolean
+
+    @Insert
+    suspend fun insertDeletedMatch(match: DeletedMatchEntity)
+
     @Query("UPDATE matches SET ruleId = :ruleId, playedAtMillis = :playedAtMillis WHERE id = :id")
     suspend fun updateMatchRuleAndPlayedAt(id: String, ruleId: String, playedAtMillis: Long)
 
@@ -193,9 +202,9 @@ internal interface ChronicleDao {
 @Database(
     entities = [
         PlayerEntity::class, RuleEntity::class, LeagueEntity::class,
-        LeagueMemberEntity::class, MatchEntity::class, SeatEntity::class,
+        LeagueMemberEntity::class, MatchEntity::class, SeatEntity::class, DeletedMatchEntity::class,
     ],
-    version = 3,
+    version = 4,
 )
 @ConstructedBy(ChronicleDatabaseConstructor::class)
 internal abstract class ChronicleDatabase : RoomDatabase() {
@@ -225,10 +234,16 @@ private val addSaikouisenRule = object : Migration(2, 3) {
     override fun migrate(connection: SQLiteConnection) = connection.insertSaikouisenRule()
 }
 
+private val addDeletedMatches = object : Migration(3, 4) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("CREATE TABLE deleted_matches (id TEXT NOT NULL PRIMARY KEY)")
+    }
+}
+
 internal fun openChronicle(builder: RoomDatabase.Builder<ChronicleDatabase>): ChronicleDatabase =
     builder
         .setDriver(BundledSQLiteDriver())
-        .addMigrations(addPlayedAt, addSaikouisenRule)
+        .addMigrations(addPlayedAt, addSaikouisenRule, addDeletedMatches)
         .addCallback(object : RoomDatabase.Callback() {
             override fun onCreate(connection: SQLiteConnection) {
                 connection.execSQL(
