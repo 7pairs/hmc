@@ -310,6 +310,24 @@ class ChronicleStateTest {
     }
 
     @Test
+    fun `blocks retry and allows discarding the input when a pending save was deleted`() = immediate {
+        prepareMatch()
+        repository.saveResult = SaveResult.UNKNOWN
+        repository.lookup = SaveResult.DELETED
+        state.save()
+        state.reconcile()
+        assertEquals(SaveState.DELETED, state.saveState)
+        assertEquals(listOf(repository.saves.single()), repository.lookups)
+        assertFalse(state.canSave)
+        state.save()
+        assertEquals(1, repository.saves.size)
+        state.back()
+        assertTrue(state.showScoreDiscard)
+        state.discardScore()
+        assertEquals(Screen.STANDINGS, state.screen)
+    }
+
+    @Test
     fun `ignores a concurrent save and retries with the original request and confirmed rule`() = immediate {
         prepareMatch()
         repository.rule = repository.rule.copy(id = "rule-b")
@@ -924,6 +942,281 @@ class ChronicleStateTest {
         assertTrue(assertIs<HistoryLoad.Ready>(state.history).days.isEmpty())
     }
 
+    @Test
+    fun `cancels deletion and deletes only the confirmed duplicate before refreshing standings`() = immediate {
+        val matches = openDeletionFixture()
+        state.openDeletionConfirmation()
+        assertTrue(state.showDeletionConfirmation)
+        state.dismissDeletionConfirmation()
+        state.deleteHistoryMatch()
+        assertTrue(repository.deletions.isEmpty())
+        assertEquals(matches[1].id, state.selectedHistoryMatch?.id)
+        val before = calculateLeagueStandings(LeagueStandingsSource(repository.roster, matches))
+
+        state.openDeletionConfirmation()
+        state.deleteHistoryMatch()
+        state.deleteHistoryMatch()
+        val request = repository.deletions.single()
+        assertEquals(matches[1].id, request.id)
+        assertEquals(matches[1].playedAtMillis, request.playedAtMillis)
+        assertEquals(INITIAL_LEAGUE_ID, request.leagueId)
+        assertEquals(matches[1].rule.id, request.ruleId)
+        assertEquals(matches[1].seats.map { SeatScore(it.seat, it.player.id, it.score) }, request.seats)
+        assertNull(state.selectedHistoryMatch)
+        assertTrue(state.deletionSucceeded)
+        assertEquals(matches[0].id, state.historyReturnMatchId)
+        val days = assertIs<HistoryLoad.Ready>(state.history).days
+        assertEquals(listOf(2, 1), days.first().matches.map { it.number })
+        assertEquals(listOf(matches[2].id, matches[0].id), days.first().matches.map { it.id })
+        state.back()
+        val after = assertIs<StandingsLoad.Ready>(state.standings).result
+        assertEquals(before.matchCount - 1, after.matchCount)
+        assertEquals(calculateLeagueStandings(LeagueStandingsSource(repository.roster, matches - matches[1])), after)
+    }
+
+    @Test
+    fun `blocks conflicting actions while deleting or checking and requires confirmation to retry`() = immediate {
+        val matches = openDeletionFixture()
+        state.openDeletionConfirmation()
+        repository.pauseDeletion = true
+        val deleting = start { state.deleteHistoryMatch() }
+        val token = state.matchEditorToken
+        assertTrue(token != 0)
+        assertEquals(DeletionState.DELETING, state.deletionState)
+        state.backFromMatchEditor(token)
+        state.back()
+        state.openCorrection()
+        state.openDeletionConfirmation()
+        state.deleteHistoryMatch()
+        state.reconcileDeletion()
+        assertNull(state.correction)
+        assertEquals(matches[1].id, state.selectedHistoryMatch?.id)
+        assertEquals(1, repository.deletions.size)
+        assertTrue(repository.deletionLookups.isEmpty())
+        assertNotNull(repository.deletionRequest).resume(DeletionResult.UNKNOWN)
+        deleting.check()
+        assertEquals(DeletionState.UNKNOWN, state.deletionState)
+
+        repository.pauseDeletionLookup = true
+        val checking = start { state.reconcileDeletion() }
+        assertEquals(DeletionState.CHECKING, state.deletionState)
+        state.back()
+        state.openCorrection()
+        state.reconcileDeletion()
+        assertNull(state.correction)
+        assertEquals(matches[1].id, state.selectedHistoryMatch?.id)
+        assertEquals(repository.deletions, repository.deletionLookups)
+        assertNotNull(repository.deletionLookupRequest).resume(DeletionResult.RETRY)
+        checking.check()
+        assertEquals(DeletionState.RETRY, state.deletionState)
+        state.deleteHistoryMatch()
+        assertEquals(1, repository.deletions.size)
+        repository.pauseDeletion = false
+        state.openDeletionConfirmation()
+        assertTrue(state.showDeletionConfirmation)
+        state.deleteHistoryMatch()
+        assertNull(state.selectedHistoryMatch)
+        assertEquals(2, repository.deletions.size)
+        assertEquals(repository.deletions[0], repository.deletions[1])
+        state.backFromMatchEditor(token)
+        assertEquals(Screen.HISTORY, state.screen)
+    }
+
+    @Test
+    fun `reloads the original league on back after an uncertain deletion and restores its row after retry`() = immediate {
+        val matches = openDeletionFixture()
+        repository.deletionResult = DeletionResult.UNKNOWN
+        state.openDeletionConfirmation()
+        state.deleteHistoryMatch()
+        state.reconcileDeletion()
+        assertEquals(DeletionState.UNKNOWN, state.deletionState)
+        repository.failHistory = true
+        state.backFromMatchEditor(state.matchEditorToken)
+        assertNull(state.selectedHistoryMatch)
+        assertIs<HistoryLoad.Failed>(state.history)
+        repository.failHistory = false
+        state.retryHistory()
+        assertEquals(matches[1].id, state.historyReturnMatchId)
+        assertEquals(INITIAL_LEAGUE_ID, state.activeLeague?.id)
+        assertEquals(1, repository.deletions.size)
+        assertFalse(state.deletionSucceeded)
+    }
+
+    @Test
+    fun `uses the same day neighbor after returning from an uncertain deletion whose target is gone`() = immediate {
+        val matches = openDeletionFixture()
+        state.back()
+        state.openHistoryMatch(matches[0].id, HistoryListPosition())
+        repository.deletionResult = DeletionResult.UNKNOWN
+        state.openDeletionConfirmation()
+        state.deleteHistoryMatch()
+        repository.historyMatches = matches - matches[0]
+        repository.failHistory = true
+        state.back()
+        assertIs<HistoryLoad.Failed>(state.history)
+        repository.failHistory = false
+        state.retryHistory()
+        assertEquals(matches[1].id, state.historyReturnMatchId)
+        assertEquals(1, repository.deletions.size)
+        assertFalse(state.deletionSucceeded)
+    }
+
+    @Test
+    fun `announces deletion if reconciliation finds that the original request succeeded`() = immediate {
+        val matches = openDeletionFixture()
+        repository.deletionResult = DeletionResult.UNKNOWN
+        state.openDeletionConfirmation()
+        state.deleteHistoryMatch()
+        repository.deletionLookupResult = DeletionResult.DELETED
+        state.reconcileDeletion()
+        assertEquals(repository.deletions, repository.deletionLookups)
+        assertNull(state.selectedHistoryMatch)
+        assertEquals(matches[0].id, state.historyReturnMatchId)
+        assertTrue(state.deletionSucceeded)
+        state.dismissDeletionSuccess()
+        assertFalse(state.deletionSucceeded)
+    }
+
+    @Test
+    fun `opens the latest details when rechecking an uncertain deletion finds a changed record`() = immediate {
+        val matches = openDeletionFixture()
+        val original = matches[1]
+        val latest = original.copy(rule = repository.mLeague.copy(id = "revised"))
+        repository.deletionResult = DeletionResult.UNKNOWN
+        state.openDeletionConfirmation()
+        state.deleteHistoryMatch()
+
+        repository.historyMatches = matches.map { if (it.id == original.id) latest else it }
+        repository.deletionLookupResult = DeletionResult.CONFLICT
+        state.reconcileDeletion()
+        assertEquals(repository.deletions, repository.deletionLookups)
+        assertEquals(DeletionState.CONFLICT, state.deletionState)
+        assertEquals(original, state.selectedHistoryMatch?.saved)
+        state.openDeletionConfirmation()
+        assertFalse(state.showDeletionConfirmation)
+
+        state.reopenAfterDeletionConflict()
+        assertEquals(latest, state.selectedHistoryMatch?.saved)
+        assertNull(state.deletionState)
+        state.openDeletionConfirmation()
+        assertTrue(state.showDeletionConfirmation)
+        assertEquals(1, repository.deletions.size)
+    }
+
+    @Test
+    fun `refreshes history without announcing deletion when the target is already missing`() = immediate {
+        val matches = openDeletionFixture()
+        repository.historyMatches = matches - matches[1]
+        repository.deletionResult = DeletionResult.MISSING
+        state.openDeletionConfirmation()
+        state.deleteHistoryMatch()
+        assertNull(state.selectedHistoryMatch)
+        assertEquals(matches[0].id, state.historyReturnMatchId)
+        assertFalse(state.deletionSucceeded)
+    }
+
+    @Test
+    fun `retains the adjacent return row when reading history after deletion must be retried`() = immediate {
+        val matches = openDeletionFixture()
+        state.openDeletionConfirmation()
+        repository.failHistory = true
+        state.deleteHistoryMatch()
+        assertNull(state.selectedHistoryMatch)
+        assertIs<HistoryLoad.Failed>(state.history)
+        repository.failHistory = false
+        state.retryHistory()
+        assertEquals(matches[0].id, state.historyReturnMatchId)
+        assertEquals(1, repository.deletions.size)
+    }
+
+    @Test
+    fun `returns to the start after a failed history load if every adjacent match is gone`() = immediate {
+        val matches = openDeletionFixture()
+        assertEquals(HistoryListPosition(4, 10), state.historyListPosition)
+        state.openDeletionConfirmation()
+        repository.failHistory = true
+        state.deleteHistoryMatch()
+        assertIs<HistoryLoad.Failed>(state.history)
+
+        repository.historyMatches = listOf(matches.last())
+        repository.failHistory = false
+        state.retryHistory()
+        assertEquals(matches.last().id, assertIs<HistoryLoad.Ready>(state.history).days.single().matches.single().id)
+        assertNull(state.historyReturnMatchId)
+        assertEquals(HistoryListPosition(), state.historyListPosition)
+    }
+
+    @Test
+    fun `requires opening the latest record after a deletion conflict`() = immediate {
+        val matches = openDeletionFixture()
+        val changed = matches[1].copy(rule = repository.mLeague.copy(id = "revised"))
+        repository.deletionResult = DeletionResult.CONFLICT
+        state.openDeletionConfirmation()
+        state.deleteHistoryMatch()
+        assertEquals(DeletionState.CONFLICT, state.deletionState)
+        state.openDeletionConfirmation()
+        assertFalse(state.showDeletionConfirmation)
+        repository.historyMatches = matches.map { if (it.id == changed.id) changed else it }
+        repository.failHistory = true
+        state.reopenAfterDeletionConflict()
+        assertEquals(DeletionState.RELOAD_FAILED, state.deletionState)
+        repository.failHistory = false
+        state.reopenAfterDeletionConflict()
+        assertEquals(changed, state.selectedHistoryMatch?.saved)
+        assertNull(state.deletionState)
+        state.openDeletionConfirmation()
+        assertTrue(state.showDeletionConfirmation)
+        assertEquals(1, repository.deletions.size)
+    }
+
+    @Test
+    fun `returns to the previous row when deleting the bottom match and removes empty days`() = immediate {
+        val matches = openDeletionFixture()
+        state.back()
+        state.openHistoryMatch(matches.last().id, HistoryListPosition(7, 5))
+        state.openDeletionConfirmation()
+        state.deleteHistoryMatch()
+        val remaining = assertIs<HistoryLoad.Ready>(state.history).days.single().matches
+        assertEquals(matches[0].id, state.historyReturnMatchId)
+        assertEquals(matches.take(3).map { it.id }.toSet(), remaining.map { it.id }.toSet())
+        for (match in remaining) {
+            state.openHistoryMatch(match.id, HistoryListPosition())
+            state.openDeletionConfirmation()
+            state.deleteHistoryMatch()
+        }
+        assertTrue(assertIs<HistoryLoad.Ready>(state.history).days.isEmpty())
+        assertNull(state.historyReturnMatchId)
+    }
+
+    @Test
+    fun `returns to the next day when deleting the only match between two days`() = immediate {
+        val matches = openDeletionFixture()
+        val oldest = matches.last().let { it.copy(id = "oldest", playedAtMillis = it.playedAtMillis - 86_400_000L) }
+        repository.historyMatches = matches + oldest
+        state.back()
+        state.back()
+        state.openHistory()
+        state.openHistoryMatch(matches.last().id, HistoryListPosition(4, 0))
+        state.openDeletionConfirmation()
+        state.deleteHistoryMatch()
+        assertEquals(oldest.id, state.historyReturnMatchId)
+        assertEquals(2, assertIs<HistoryLoad.Ready>(state.history).days.size)
+    }
+
+    private suspend fun openDeletionFixture(): List<SavedMatch> {
+        loadRoster()
+        val time = millis("2026-12-07T03:00:00Z")
+        val original = correctionMatch().copy(id = "a", playedAtMillis = time)
+        val duplicate = original.copy(id = "b")
+        val newer = original.copy(id = "c", playedAtMillis = time + 60_000L)
+        val older = original.copy(id = "d", playedAtMillis = time - 86_400_000L)
+        val matches = listOf(original, duplicate, newer, older)
+        repository.historyMatches = matches
+        state.openHistory()
+        state.openHistoryMatch(duplicate.id, HistoryListPosition(4, 10))
+        return matches
+    }
+
     private suspend fun openCorrection(match: SavedMatch): MatchCorrectionState {
         repository.historyMatches = listOf(match)
         if (state.screen == Screen.STANDINGS) state.openHistory()
@@ -1136,6 +1429,15 @@ class ChronicleStateTest {
         val lookups = mutableListOf<MatchRecord>()
         val corrections = mutableListOf<MatchCorrection>()
         val correctionLookups = mutableListOf<MatchCorrection>()
+        val deletions = mutableListOf<MatchRecord>()
+        val deletionLookups = mutableListOf<MatchRecord>()
+        var deletionResult = DeletionResult.DELETED
+        var deletionLookupResult = DeletionResult.UNKNOWN
+        var pauseDeletion = false
+        var pauseDeletionLookup = false
+        var deletionRequest: Continuation<DeletionResult>? = null
+        var deletionLookupRequest: Continuation<DeletionResult>? = null
+        var failHistory = false
         var correctionResult = CorrectionResult.SAVED
         var correctionLookupResult = CorrectionResult.UNKNOWN
         var pauseCorrection = false
@@ -1172,6 +1474,7 @@ class ChronicleStateTest {
             else -> rule
         }
         override suspend fun history(leagueId: String): List<SavedMatch> {
+            check(!failHistory) { "read failed" }
             return if (pauseHistory) suspendCoroutine { historyRequests += it } else historyMatches
         }
         override suspend fun standingsSource(leagueId: String): LeagueStandingsSource {
@@ -1204,6 +1507,18 @@ class ChronicleStateTest {
         override suspend fun reconcileCorrection(correction: MatchCorrection): CorrectionResult {
             correctionLookups += correction
             return if (pauseCorrectionLookup) suspendCoroutine { correctionLookupRequest = it } else correctionLookupResult
+        }
+        override suspend fun deleteMatch(record: MatchRecord): DeletionResult {
+            deletions += record
+            val result = if (pauseDeletion) suspendCoroutine { deletionRequest = it } else deletionResult
+            if (result == DeletionResult.DELETED) historyMatches = historyMatches.filterNot { it.id == record.id }
+            return result
+        }
+        override suspend fun reconcileDeletion(record: MatchRecord): DeletionResult {
+            deletionLookups += record
+            val result = if (pauseDeletionLookup) suspendCoroutine { deletionLookupRequest = it } else deletionLookupResult
+            if (result == DeletionResult.DELETED) historyMatches = historyMatches.filterNot { it.id == record.id }
+            return result
         }
     }
 

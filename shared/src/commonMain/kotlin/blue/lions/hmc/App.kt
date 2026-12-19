@@ -115,6 +115,10 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
                 }
             }
             SaveState.CHECKING -> Text("保存結果を確認中")
+            SaveState.DELETED -> Text(
+                "この半荘は削除済みです。戻って入力を破棄してください。",
+                color = MaterialTheme.colorScheme.error,
+            )
             else -> Unit
         }
         Column(

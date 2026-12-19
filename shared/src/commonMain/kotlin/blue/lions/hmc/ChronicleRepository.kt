@@ -44,9 +44,19 @@ internal data class SavedMatch(
 }
 internal data class LeagueStandingsSource(val members: List<Player>, val matches: List<SavedMatch>)
 
+internal fun SavedMatch.toMatchRecord() = MatchRecord(
+    id = id,
+    savedAtMillis = savedAtMillis,
+    leagueId = leagueId,
+    ruleId = rule.id,
+    seats = seats.sortedBy { it.seat }.map { SeatScore(it.seat, it.player.id, it.score) },
+    playedAtMillis = playedAtMillis,
+)
+
 internal enum class NameResult { SAVED, EMPTY, DUPLICATE, FAILED }
-internal enum class SaveResult { SAVED, MISSING, UNKNOWN, CONFLICT }
+internal enum class SaveResult { SAVED, MISSING, UNKNOWN, CONFLICT, DELETED }
 internal enum class CorrectionResult { SAVED, RETRY, UNKNOWN, CONFLICT }
+internal enum class DeletionResult { DELETED, MISSING, RETRY, UNKNOWN, CONFLICT }
 internal data class MatchCorrection(
     val original: MatchRecord,
     val seats: List<SeatScore>,
@@ -70,4 +80,6 @@ internal interface ChronicleRepository {
     suspend fun reconcile(record: MatchRecord): SaveResult
     suspend fun correct(correction: MatchCorrection): CorrectionResult
     suspend fun reconcileCorrection(correction: MatchCorrection): CorrectionResult
+    suspend fun deleteMatch(record: MatchRecord): DeletionResult
+    suspend fun reconcileDeletion(record: MatchRecord): DeletionResult
 }

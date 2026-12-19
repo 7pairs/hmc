@@ -63,6 +63,8 @@ class SaveRecreationCheck internal constructor(private val open: () -> Chronicle
         override suspend fun correct(correction: MatchCorrection) = repository.correct(correction)
         override suspend fun reconcileCorrection(correction: MatchCorrection) =
             repository.reconcileCorrection(correction)
+        override suspend fun deleteMatch(record: MatchRecord) = repository.deleteMatch(record)
+        override suspend fun reconcileDeletion(record: MatchRecord) = repository.reconcileDeletion(record)
 
         override suspend fun save(record: MatchRecord): SaveResult {
             attempts++
@@ -85,7 +87,7 @@ class SaveRecreationCheck internal constructor(private val open: () -> Chronicle
     fun Content(scope: CoroutineScope, hostId: String, onRecreate: () -> Unit) {
         LaunchedEffect(hostId) { host = hostId }
         if (checkingHistory) {
-            historyCheck.Content(scope)
+            historyCheck.Content(scope, hostId, onRecreate)
             return
         }
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {

@@ -403,6 +403,8 @@ class AndroidTaskStateTest {
         override suspend fun standingsSource(leagueId: String) = LeagueStandingsSource(players(), emptyList())
         override suspend fun correct(correction: MatchCorrection) = error("unexpected correction")
         override suspend fun reconcileCorrection(correction: MatchCorrection) = error("unexpected correction lookup")
+        override suspend fun deleteMatch(record: MatchRecord) = error("unexpected deletion")
+        override suspend fun reconcileDeletion(record: MatchRecord) = error("unexpected deletion lookup")
 
         override suspend fun save(record: MatchRecord): SaveResult {
             saves.add(record)

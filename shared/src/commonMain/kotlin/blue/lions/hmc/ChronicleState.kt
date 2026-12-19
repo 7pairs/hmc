@@ -14,7 +14,12 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 
 internal enum class Screen { LOADING, LOAD_FAILED, LEAGUES, LEAGUE_NAME, LEAGUE_RULE, PLAYERS, PLAYER_NAME, MEMBER_PICKER, SCORES, HISTORY, STANDINGS }
-internal enum class SaveState { IDLE, WORKING, SAVED, FAILED, UNKNOWN, CHECKING, CONFLICT }
+internal enum class SaveState { IDLE, WORKING, SAVED, FAILED, UNKNOWN, CHECKING, CONFLICT, DELETED }
+internal enum class DeletionState {
+    DELETING, CHECKING, RETRY, UNKNOWN, CONFLICT, RELOADING, RELOAD_FAILED;
+
+    val isBusy: Boolean get() = this == DELETING || this == CHECKING || this == RELOADING
+}
 
 internal data class ChronicleTaskDraft(
     val fields: List<TextFieldState>,
@@ -83,6 +88,14 @@ class ChronicleState internal constructor(
         private set
     internal var correctionSaved by mutableStateOf(false)
         private set
+    internal var deletionState by mutableStateOf<DeletionState?>(null)
+        private set
+    internal var showDeletionConfirmation by mutableStateOf(false)
+        private set
+    internal var deletionSucceeded by mutableStateOf(false)
+        private set
+    private var pendingDeletion: MatchRecord? = null
+    private var deletionReturnCandidates: List<String>? = null
     private var historyRequest = 0
     private var standingsRequest = 0
     private var memberRequest = 0
@@ -378,7 +391,11 @@ class ChronicleState internal constructor(
         get() = screen in setOf(Screen.STANDINGS, Screen.LEAGUE_NAME, Screen.LEAGUE_RULE, Screen.PLAYERS, Screen.PLAYER_NAME, Screen.MEMBER_PICKER, Screen.SCORES, Screen.HISTORY)
 
     internal val matchEditorToken: Int
-        get() = if (screen == Screen.SCORES || correction != null) matchEditorSequence else 0
+        get() = if (screen == Screen.SCORES || correction != null || showDeletionConfirmation || deletionState != null) {
+            matchEditorSequence
+        } else {
+            0
+        }
 
     internal suspend fun backFromMatchEditor(token: Int) {
         if (token != 0 && token == matchEditorToken) back()
@@ -408,10 +425,11 @@ class ChronicleState internal constructor(
             Screen.HISTORY -> backFromHistory()
             Screen.SCORES -> {
                 if (showScoreDiscard) return
-                if (!canEdit && saveState != SaveState.CONFLICT) return
+                val cannotReuseRequest = saveState == SaveState.CONFLICT || saveState == SaveState.DELETED
+                if (!canEdit && !cannotReuseRequest) return
                 if (seats.any { it != null } || fields.any { it.text.isNotEmpty() } ||
                     specifiedPlayedAtMillis != null || appliedRule?.id != initialRuleId || depositText != "0" ||
-                    saveState == SaveState.CONFLICT
+                    cannotReuseRequest
                 ) {
                     showScoreDiscard = true
                 } else {
@@ -500,6 +518,7 @@ class ChronicleState internal constructor(
             HistoryLoad.Failed
         }
         if (isShowingHistory && request == historyRequest && activeLeague?.id == leagueId) {
+            if (result is HistoryLoad.Ready) resolveDeletionReturn(result)
             history = result
         }
     }
@@ -515,17 +534,123 @@ class ChronicleState internal constructor(
         val match = ready.days.asSequence().flatMap { it.matches }.firstOrNull { it.id == id } ?: return
         historyListPosition = position
         historyReturnMatchId = null
+        deletionReturnCandidates = null
         correctionSaved = false
+        deletionSucceeded = false
         selectedHistoryMatch = match
     }
 
     internal fun finishHistoryReturn(matchId: String) {
-        if (historyReturnMatchId == matchId) historyReturnMatchId = null
+        if (historyReturnMatchId == matchId) {
+            historyReturnMatchId = null
+            deletionReturnCandidates = null
+        }
+    }
+
+    internal fun openDeletionConfirmation() {
+        if (selectedHistoryMatch == null || correction != null || showDeletionConfirmation) return
+        if (deletionState != null && deletionState != DeletionState.RETRY) return
+        matchEditorSequence++
+        showDeletionConfirmation = true
+    }
+
+    internal fun dismissDeletionConfirmation() {
+        showDeletionConfirmation = false
+    }
+
+    internal suspend fun deleteHistoryMatch() {
+        val match = selectedHistoryMatch ?: return
+        if (!showDeletionConfirmation) return
+        val record = match.saved.toMatchRecord()
+        pendingDeletion = record
+        showDeletionConfirmation = false
+        deletionState = DeletionState.DELETING
+        applyDeletionResult(match, repository.deleteMatch(record))
+    }
+
+    internal suspend fun reconcileDeletion() {
+        val match = selectedHistoryMatch ?: return
+        if (deletionState != DeletionState.UNKNOWN) return
+        val record = checkNotNull(pendingDeletion)
+        deletionState = DeletionState.CHECKING
+        applyDeletionResult(match, repository.reconcileDeletion(record))
+    }
+
+    private suspend fun applyDeletionResult(match: HistoryMatch, result: DeletionResult) {
+        if (result != DeletionResult.UNKNOWN) pendingDeletion = null
+        when (result) {
+            DeletionResult.DELETED, DeletionResult.MISSING -> {
+                returnFromDeletion(match, deleted = result == DeletionResult.DELETED)
+            }
+            DeletionResult.RETRY -> deletionState = DeletionState.RETRY
+            DeletionResult.UNKNOWN -> deletionState = DeletionState.UNKNOWN
+            DeletionResult.CONFLICT -> deletionState = DeletionState.CONFLICT
+        }
+    }
+
+    internal suspend fun reopenAfterDeletionConflict() {
+        val match = selectedHistoryMatch ?: return
+        if (deletionState != DeletionState.CONFLICT && deletionState != DeletionState.RELOAD_FAILED) return
+        deletionState = DeletionState.RELOADING
+        val ready = try {
+            readHistory(match.saved.leagueId)
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            deletionState = DeletionState.RELOAD_FAILED
+            return
+        }
+        val latest = ready.days.asSequence().flatMap { it.matches }.firstOrNull { it.id == match.id }
+        if (latest == null) {
+            deletionReturnCandidates = returnCandidates(match, includeTarget = false)
+            resolveDeletionReturn(ready)
+        }
+        history = ready
+        selectedHistoryMatch = latest
+        correctionSaved = false
+        deletionState = null
+    }
+
+    private suspend fun returnFromDeletion(match: HistoryMatch, deleted: Boolean = false, includeTarget: Boolean = false) {
+        deletionReturnCandidates = returnCandidates(match, includeTarget)
+        selectedHistoryMatch = null
+        pendingDeletion = null
+        deletionState = null
+        correctionSaved = false
+        deletionSucceeded = deleted
+        loadHistory()
+    }
+
+    private fun returnCandidates(match: HistoryMatch, includeTarget: Boolean): List<String> {
+        val matches = (history as HistoryLoad.Ready).days.flatMap { it.matches }
+        val index = matches.indexOfFirst { it.id == match.id }
+        val below = matches.getOrNull(index + 1)
+        val above = matches.getOrNull(index - 1)
+        return listOfNotNull(
+            match.takeIf { includeTarget },
+            below?.takeIf { it.date == match.date },
+            above?.takeIf { it.date == match.date },
+            below,
+            above,
+        ).map { it.id }.distinct()
+    }
+
+    private fun resolveDeletionReturn(history: HistoryLoad.Ready) {
+        val candidates = deletionReturnCandidates ?: return
+        val remainingIds = history.days.flatMap { day -> day.matches.map { it.id } }.toSet()
+        historyReturnMatchId = candidates.firstOrNull { it in remainingIds }
+        if (historyReturnMatchId == null) {
+            historyListPosition = HistoryListPosition()
+            deletionReturnCandidates = null
+        }
+    }
+
+    internal fun dismissDeletionSuccess() {
+        deletionSucceeded = false
     }
 
     internal fun openCorrection() {
         val match = selectedHistoryMatch ?: return
-        if (correction != null) return
+        if (correction != null || deletionState != null || showDeletionConfirmation) return
         val timeZone = historyTimeZone()
         val original = buildMatchHistory(historyRecords(), timeZone)
             .flatMap { it.matches }.first { it.id == match.id }
@@ -653,6 +778,18 @@ class ChronicleState internal constructor(
         }
         val match = selectedHistoryMatch
         if (match != null) {
+            if (showDeletionConfirmation) {
+                dismissDeletionConfirmation()
+                return
+            }
+            if (deletionState?.isBusy == true) return
+            if (deletionState == DeletionState.UNKNOWN || deletionState == DeletionState.CONFLICT ||
+                deletionState == DeletionState.RELOAD_FAILED
+            ) {
+                returnFromDeletion(match, includeTarget = true)
+                return
+            }
+            deletionState = null
             historyReturnMatchId = match.id
             correctionSaved = false
             selectedHistoryMatch = null
@@ -660,6 +797,8 @@ class ChronicleState internal constructor(
             history = HistoryLoad.Loading
             historyListPosition = HistoryListPosition()
             historyReturnMatchId = null
+            deletionReturnCandidates = null
+            deletionSucceeded = false
             returnToStandings()
         }
     }
@@ -794,6 +933,7 @@ class ChronicleState internal constructor(
             SaveResult.MISSING -> SaveState.FAILED
             SaveResult.UNKNOWN -> SaveState.UNKNOWN
             SaveResult.CONFLICT -> SaveState.CONFLICT
+            SaveResult.DELETED -> SaveState.DELETED
             SaveResult.SAVED -> {
                 resetScore()
                 SaveState.SAVED

@@ -13,6 +13,7 @@ import kotlin.uuid.Uuid
 
 internal class RoomChronicleRepository(
     private val database: ChronicleDatabase,
+    private val afterDeletionCommit: () -> Unit = {},
     private val afterCorrectionCommit: () -> Unit = {},
 ) : ChronicleRepository {
     private val dao = database.chronicle()
@@ -190,6 +191,36 @@ internal class RoomChronicleRepository(
         CorrectionResult.UNKNOWN
     }
 
+    override suspend fun deleteMatch(record: MatchRecord): DeletionResult = try {
+        val result = database.useWriterConnection { connection ->
+            connection.immediateTransaction {
+                when (compareRecord(record)) {
+                    SaveResult.MISSING, SaveResult.DELETED -> DeletionResult.MISSING
+                    SaveResult.CONFLICT -> DeletionResult.CONFLICT
+                    SaveResult.SAVED -> {
+                        dao.insertDeletedMatch(DeletedMatchEntity(record.id))
+                        dao.deleteSeats(record.id)
+                        dao.deleteMatch(record.id, record.leagueId)
+                        DeletionResult.DELETED
+                    }
+                    SaveResult.UNKNOWN -> error("Comparison did not return a record state")
+                }
+            }
+        }
+        if (result == DeletionResult.DELETED) afterDeletionCommit()
+        result
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        reconcileDeletion(record)
+    }
+
+    override suspend fun reconcileDeletion(record: MatchRecord): DeletionResult = when (reconcile(record)) {
+        SaveResult.MISSING, SaveResult.DELETED -> DeletionResult.DELETED
+        SaveResult.SAVED -> DeletionResult.RETRY
+        SaveResult.CONFLICT -> DeletionResult.CONFLICT
+        SaveResult.UNKNOWN -> DeletionResult.UNKNOWN
+    }
+
     private suspend fun validSeats(leagueId: String, seats: List<SeatScore>): Boolean {
         val players = seats.map { it.playerId }
         return seats.size == Seat.entries.size &&
@@ -199,7 +230,8 @@ internal class RoomChronicleRepository(
     }
 
     private suspend fun compareRecord(record: MatchRecord): SaveResult {
-        val existing = dao.match(record.id) ?: return SaveResult.MISSING
+        val existing = dao.match(record.id)
+            ?: return if (dao.isMatchDeleted(record.id)) SaveResult.DELETED else SaveResult.MISSING
         return if (existing == record.matchEntity() &&
             dao.seats(record.id).sortedBy { it.seat } == record.seatEntities().sortedBy { it.seat }
         ) {

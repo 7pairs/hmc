@@ -557,6 +557,102 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
         }
     }
 
+    suspend fun deletesOnlyTheRequestedDuplicateAndUpdatesLeagueCounts() {
+        val remaining = withDatabase { db, repository ->
+            val roster = registerPlayers(repository)
+            assertEquals(NameResult.SAVED, repository.writeLeague("other", "Other", create = true))
+            assertTrue(repository.addMembers("other", roster.map { it.id }.toSet()))
+            val original = match("original", roster)
+            val duplicate = original.copy(id = "duplicate")
+            val other = original.copy(id = "other-match", leagueId = "other")
+            for (record in listOf(original, duplicate, other)) assertEquals(SaveResult.SAVED, repository.save(record))
+            assertEquals(DeletionResult.CONFLICT, repository.deleteMatch(original.copy(leagueId = "other")))
+            assertEquals(3, db.count("matches"))
+            assertEquals(DeletionResult.DELETED, repository.deleteMatch(duplicate))
+            assertEquals(DeletionResult.MISSING, repository.deleteMatch(duplicate))
+            original to other
+        }
+        withDatabase { db, repository ->
+            val (original, other) = remaining
+            assertEquals(2, db.count("matches"))
+            assertEquals(8, db.count("match_seats"))
+            for (record in listOf(original, other)) {
+                assertEquals(SaveResult.SAVED, repository.reconcile(record))
+                val source = repository.standingsSource(record.leagueId)
+                assertEquals(record.id, source.matches.single().id)
+                assertEquals(1, calculateLeagueStandings(source).matchCount)
+            }
+            assertEquals(mapOf(INITIAL_LEAGUE_ID to 1, "other" to 1), repository.leagues().associate { it.id to it.matchCount })
+        }
+    }
+
+    suspend fun refusesDeletionAfterAnySingleFieldOfTheConfirmedRecordChanges() {
+        val revised = withDatabase { db, repository ->
+            val roster = registerPlayers(repository)
+            db.execute("INSERT INTO rules (id, name, calculation, first, second, third, fourth) VALUES ('new', 'New', '$M_LEAGUE_CALCULATION', 60, 0, -10, -30)")
+            val date = match("date", roster)
+            val scores = match("scores", roster)
+            val rule = match("rule", roster)
+            val corrections = listOf(
+                MatchCorrection(date, date.seats, playedAtMillis = date.playedAtMillis + 60_000L),
+                MatchCorrection(scores, scores.seats.mapIndexed { index, seat ->
+                    seat.copy(score = listOf(22100, 48000, -1100, 31000)[index])
+                }),
+                MatchCorrection(rule, rule.seats, ruleId = "new"),
+            )
+            for (correction in corrections) {
+                val record = correction.original
+                assertEquals(SaveResult.SAVED, repository.save(record))
+                assertEquals(CorrectionResult.SAVED, repository.correct(correction))
+                assertEquals(DeletionResult.CONFLICT, repository.deleteMatch(record))
+                assertEquals(DeletionResult.CONFLICT, repository.reconcileDeletion(record))
+            }
+            corrections.map { it.original.copy(seats = it.seats, playedAtMillis = it.playedAtMillis, ruleId = it.ruleId) }
+        }
+        withDatabase { db, repository ->
+            assertEquals(3, db.count("matches"))
+            assertEquals(12, db.count("match_seats"))
+            for (record in revised) assertEquals(SaveResult.SAVED, repository.reconcile(record))
+        }
+    }
+
+    suspend fun rollsBackDeletionAndRecognizesACommitWhenItsResultIsLost() {
+        val original = withDatabase { db, repository ->
+            val record = match("target", registerPlayers(repository))
+            assertEquals(SaveResult.SAVED, repository.save(record))
+            db.execute("CREATE TRIGGER reject_match_delete BEFORE DELETE ON matches BEGIN SELECT RAISE(ABORT, 'test'); END")
+            assertEquals(DeletionResult.RETRY, repository.deleteMatch(record))
+            record
+        }
+        withDatabase { db, repository ->
+            assertEquals(SaveResult.SAVED, repository.reconcile(original))
+            assertEquals(DeletionResult.RETRY, repository.reconcileDeletion(original))
+            assertEquals(0, db.count("deleted_matches"))
+            db.execute("DROP TRIGGER reject_match_delete")
+            var commitObserved = false
+            val losingResult = RoomChronicleRepository(db, afterDeletionCommit = {
+                commitObserved = true
+                error("Commit result lost")
+            })
+            assertEquals(DeletionResult.DELETED, losingResult.deleteMatch(original))
+            assertTrue(commitObserved)
+        }
+        withDatabase { db, repository ->
+            assertEquals(DeletionResult.DELETED, repository.reconcileDeletion(original))
+            assertEquals(SaveResult.DELETED, repository.reconcile(original))
+            assertEquals(SaveResult.DELETED, repository.save(original))
+            assertEquals(SaveResult.DELETED, repository.save(original.copy(playedAtMillis = original.playedAtMillis + 1)))
+            assertEquals(0, db.count("matches"))
+            assertEquals(0, db.count("match_seats"))
+            assertEquals(0, repository.leagues().single().matchCount)
+            assertEquals(0, calculateLeagueStandings(repository.standingsSource(INITIAL_LEAGUE_ID)).matchCount)
+
+            val newRecord = original.copy(id = "never-saved")
+            assertEquals(SaveResult.MISSING, repository.reconcile(newRecord))
+            assertEquals(SaveResult.SAVED, repository.save(newRecord))
+        }
+    }
+
     private fun correctedSeats(original: MatchRecord): List<SeatScore> {
         val players = listOf(original.seats[1], original.seats[0], original.seats[2], original.seats[3])
         val scores = listOf(45000, 30000, 15000, 10000)
@@ -607,6 +703,7 @@ internal fun recreateLegacyDatabase(path: String, version: Int) {
         else -> error("Unsupported legacy schema version: $version")
     }
     BundledSQLiteDriver().open(path).use { legacy ->
+        legacy.execSQL("DROP TABLE deleted_matches")
         legacy.execSQL("DELETE FROM rules WHERE id = '$SAIKOUISEN_RULE_ID'")
         legacy.prepare("SELECT count(*) FROM rules WHERE id = '$SAIKOUISEN_RULE_ID'").use {
             assertTrue(it.step())
