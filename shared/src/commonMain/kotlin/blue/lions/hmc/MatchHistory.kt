@@ -13,7 +13,7 @@ import kotlinx.datetime.toLocalDateTime
 internal sealed interface HistoryLoad {
     data object Loading : HistoryLoad
     data object Failed : HistoryLoad
-    data class Ready(val days: List<HistoryDay>) : HistoryLoad
+    data class Ready(val days: List<HistoryDay>, val members: List<Player>) : HistoryLoad
 }
 
 internal data class HistoryDay(val date: LocalDate, val matches: List<HistoryMatch>)
