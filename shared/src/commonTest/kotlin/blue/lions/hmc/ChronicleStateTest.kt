@@ -28,10 +28,89 @@ class ChronicleStateTest {
     private var timeZone = TimeZone.of("Asia/Tokyo")
     private var storedHistoryDisplay: String? = null
     private val historyDisplayStorage = HistoryDisplayStorage({ storedHistoryDisplay }, { storedHistoryDisplay = it })
+    private val storedCsvOrders = mutableMapOf<String, List<String>>()
     private val state = ChronicleState(
         repository, { "match-${++issuedIds}" }, { now }, historyTimeZone = { timeZone },
         historyDisplayStorage = historyDisplayStorage,
+        csvOrderStorage = CsvOrderStorage({ storedCsvOrders[it].orEmpty() }, { id, order -> storedCsvOrders[id] = order }),
     )
+
+    @Test
+    fun `exports only the selected league and date and restores history on cancel`() = immediate {
+        loadRoster()
+        val position = HistoryListPosition(3, 10)
+        val target = LocalDate(2026, 12, 7)
+        val previous = LocalDate(2026, 12, 6)
+        val boundary = millis("2026-12-06T15:00:00Z")
+        val first = historyMatch("day-match").copy(
+            savedAtMillis = boundary + 180_000L, playedAtMillis = boundary + 60_000L,
+        )
+        val second = first.copy(
+            id = "later-match", savedAtMillis = boundary + 120_000L, playedAtMillis = boundary + 120_000L,
+        )
+        val prior = first.copy(id = "previous", playedAtMillis = boundary - 60_000L)
+        val sameDayElsewhere = correctionMatch().copy(
+            id = "other-match", leagueId = "other", playedAtMillis = first.playedAtMillis,
+        )
+        repository.historyMatches = listOf(second, prior, sameDayElsewhere, first)
+        state.openHistory()
+        state.openCsvExport(LocalDate(2026, 12, 8), position)
+        assertNull(state.csvExport)
+        state.openCsvExport(target, position)
+        val export = assertNotNull(state.csvExport)
+        assertEquals(listOf("later-match", "day-match"), export.day.matches.map { it.id })
+        export.move("D", 0)
+        state.back()
+        assertNull(state.csvExport)
+        assertEquals(Screen.HISTORY, state.screen)
+        assertEquals(position, state.historyListPosition)
+        assertTrue(storedCsvOrders.isEmpty())
+
+        state.openCsvExport(target, position)
+        assertNotNull(state.csvExport).share { csv ->
+            assertEquals("Initial_2026-12-07.csv", csv.name)
+            assertEquals(
+                listOf(
+                    "1,00:01,東,20100,-19.9,,南,50000,70.0,,西,-1100,-61.1,,北,31000,11.0,",
+                    "2,00:02,東,20100,-19.9,,南,50000,70.0,,西,-1100,-61.1,,北,31000,11.0,",
+                ),
+                csv.bytes.decodeToString().split("\r\n").drop(1),
+            )
+            CsvShareResult.OPENED
+        }
+        state.back()
+        state.openCsvExport(previous, position)
+        val priorDay = assertNotNull(state.csvExport)
+        assertEquals(listOf("previous"), priorDay.day.matches.map { it.id })
+        priorDay.move("C", 0)
+        priorDay.share { csv ->
+            assertEquals("Initial_2026-12-06.csv", csv.name)
+            assertEquals(
+                listOf("1,23:59,西,-1100,-61.1,,東,20100,-19.9,,南,50000,70.0,,北,31000,11.0,"),
+                csv.bytes.decodeToString().split("\r\n").drop(1),
+            )
+            CsvShareResult.OPENED
+        }
+        state.back()
+        state.back()
+        state.back()
+        state.openLeague("other")
+        state.openHistory()
+        state.openCsvExport(target, position)
+        val otherLeague = assertNotNull(state.csvExport)
+        assertEquals("other", otherLeague.league.id)
+        assertEquals(listOf("other-match"), otherLeague.day.matches.map { it.id })
+        assertEquals(listOf("A", "B", "C", "D"), otherLeague.players.map { it.id })
+        otherLeague.share { csv ->
+            assertEquals("Other_2026-12-07.csv", csv.name)
+            assertEquals(
+                listOf("1,00:01,東,35000,15.0,,南,40000,60.0,,西,15000,-25.0,,北,10000,-50.0,"),
+                csv.bytes.decodeToString().split("\r\n").drop(1),
+            )
+            CsvShareResult.OPENED
+        }
+        assertEquals(listOf("C", "A", "B", "D"), storedCsvOrders[INITIAL_LEAGUE_ID])
+    }
 
     @Test
     fun `rejects a future date without allocating a match ID or setting the save time`() = immediate {
@@ -1475,7 +1554,7 @@ class ChronicleStateTest {
         }
         override suspend fun history(leagueId: String): List<SavedMatch> {
             check(!failHistory) { "read failed" }
-            return if (pauseHistory) suspendCoroutine { historyRequests += it } else historyMatches
+            return if (pauseHistory) suspendCoroutine { historyRequests += it } else historyMatches.filter { it.leagueId == leagueId }
         }
         override suspend fun standingsSource(leagueId: String): LeagueStandingsSource {
             return if (pauseStandings) suspendCoroutine { standingsRequests += it }
