@@ -13,7 +13,7 @@ import kotlinx.datetime.toLocalDateTime
 internal sealed interface HistoryLoad {
     data object Loading : HistoryLoad
     data object Failed : HistoryLoad
-    data class Ready(val days: List<HistoryDay>) : HistoryLoad
+    data class Ready(val days: List<HistoryDay>, val members: List<Player>) : HistoryLoad
 }
 
 internal data class HistoryDay(val date: LocalDate, val matches: List<HistoryMatch>)
@@ -29,14 +29,19 @@ internal class HistoryDisplayStorage(val read: () -> String?, val write: (String
 
 internal const val HISTORY_PLAYER_DISPLAY_KEY = "history_player_display"
 
+internal data class HistorySeatResult(val saved: SavedMatchSeat, val result: PlayerResult)
+
 internal data class HistoryMatch(
     val saved: SavedMatch,
     val date: LocalDate,
     val time: String,
     val number: Int,
-    val rows: List<ScoreResultRow>,
+    val seatResults: List<HistorySeatResult>,
 ) {
     val id: String get() = saved.id
+    val rows: List<ScoreResultRow> = seatResults.map { (seat, result) ->
+        ScoreResultRow(seat.player.name, formatScore(seat.score.toLong()), result.place, formatPoints(result.pointsInTenths))
+    }
 
     val leaders: List<String>
         get() = playerRows(HistoryPlayerDisplay.TOP).map { it.name }
@@ -56,24 +61,21 @@ internal fun buildMatchHistory(matches: List<SavedMatch>, timeZone: TimeZone): L
         .entries.sortedByDescending { it.key }
         .map { (date, entries) ->
             val numbered = entries.mapIndexed { index, (match, local) ->
-                HistoryMatch(match, date, local.hourMinute(), index + 1, match.resultRows())
+                HistoryMatch(match, date, local.hourMinute(), index + 1, match.seatResults())
             }
             HistoryDay(date, numbered.asReversed())
         }
 
 internal fun LocalDate.label(): String = "${year}年${month.number}月${day}日"
 
-private fun SavedMatch.resultRows(): List<ScoreResultRow> {
-    val bySeat = seats.associateBy { it.seat }
-    val ordered = Seat.entries.map { bySeat.getValue(it) }
-    val result = confirmValidScores(
-        ordered.map { it.score },
-        ordered.map { it.player.id },
-        ordered.associate { it.player.id to it.player.name },
+private fun SavedMatch.seatResults(): List<HistorySeatResult> {
+    val ordered = seats.sortedBy { it.seat }
+    val result = calculateMatchResults(
+        ordered.map { it.score }.toRawScores(),
         rule.points,
         rule.method,
         remainingDeposits,
     )
-    check(result.rows.size == Seat.entries.size)
-    return result.rows
+    check(result is MatchResult.Success)
+    return ordered.zip(result.players, ::HistorySeatResult)
 }

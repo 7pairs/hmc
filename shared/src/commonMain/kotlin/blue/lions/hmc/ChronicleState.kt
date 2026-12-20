@@ -48,6 +48,7 @@ class ChronicleState internal constructor(
     draft: ChronicleTaskDraft? = null,
     private val historyTimeZone: () -> TimeZone = { TimeZone.currentSystemDefault() },
     private val historyDisplayStorage: HistoryDisplayStorage? = null,
+    private val csvOrderStorage: CsvOrderStorage? = null,
 ) {
     internal val fields = draft?.fields ?: Seat.entries.map { TextFieldState() }
     internal var screen by mutableStateOf(Screen.LOADING)
@@ -79,6 +80,8 @@ class ChronicleState internal constructor(
     internal var standings by mutableStateOf<StandingsLoad>(StandingsLoad.Loading)
         private set
     internal var selectedHistoryMatch by mutableStateOf<HistoryMatch?>(null)
+        private set
+    internal var csvExport by mutableStateOf<CsvExportState?>(null)
         private set
     internal var historyListPosition = HistoryListPosition()
         private set
@@ -391,7 +394,9 @@ class ChronicleState internal constructor(
         get() = screen in setOf(Screen.STANDINGS, Screen.LEAGUE_NAME, Screen.LEAGUE_RULE, Screen.PLAYERS, Screen.PLAYER_NAME, Screen.MEMBER_PICKER, Screen.SCORES, Screen.HISTORY)
 
     internal val matchEditorToken: Int
-        get() = if (screen == Screen.SCORES || correction != null || showDeletionConfirmation || deletionState != null) {
+        get() = if (screen == Screen.SCORES || correction != null || csvExport != null ||
+            showDeletionConfirmation || deletionState != null
+        ) {
             matchEditorSequence
         } else {
             0
@@ -509,10 +514,7 @@ class ChronicleState internal constructor(
         val request = ++historyRequest
         history = HistoryLoad.Loading
         val result = try {
-            val members = repository.leaguePlayers(leagueId)
-            val loaded = readHistory(leagueId)
-            if (isShowingHistory && request == historyRequest && activeLeague?.id == leagueId) players = members
-            loaded
+            readHistory(leagueId)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             HistoryLoad.Failed
@@ -525,11 +527,12 @@ class ChronicleState internal constructor(
 
     private suspend fun readHistory(leagueId: String): HistoryLoad.Ready {
         val timeZone = historyTimeZone()
-        return HistoryLoad.Ready(buildMatchHistory(repository.history(leagueId), timeZone))
+        val source = repository.standingsSource(leagueId)
+        return HistoryLoad.Ready(buildMatchHistory(source.matches, timeZone), source.members)
     }
 
     internal fun openHistoryMatch(id: String, position: HistoryListPosition) {
-        if (!isShowingHistory || selectedHistoryMatch != null) return
+        if (!isShowingHistory || selectedHistoryMatch != null || csvExport != null) return
         val ready = history as? HistoryLoad.Ready ?: return
         val match = ready.days.asSequence().flatMap { it.matches }.firstOrNull { it.id == id } ?: return
         historyListPosition = position
@@ -538,6 +541,21 @@ class ChronicleState internal constructor(
         correctionSaved = false
         deletionSucceeded = false
         selectedHistoryMatch = match
+    }
+
+    internal fun openCsvExport(date: LocalDate, position: HistoryListPosition) {
+        if (!isShowingHistory || selectedHistoryMatch != null || csvExport != null) return
+        val league = activeLeague ?: return
+        val ready = history as? HistoryLoad.Ready ?: return
+        val day = ready.days.firstOrNull { it.date == date } ?: return
+        historyListPosition = position
+        historyReturnMatchId = null
+        matchEditorSequence++
+        csvExport = CsvExportState(league, day, ready.members, csvOrderStorage)
+    }
+
+    internal fun cancelCsvExport() {
+        if (csvExport?.sharing == false) csvExport = null
     }
 
     internal fun finishHistoryReturn(matchId: String) {
@@ -656,7 +674,7 @@ class ChronicleState internal constructor(
             .flatMap { it.matches }.first { it.id == match.id }
         correctionSaved = false
         matchEditorSequence++
-        correction = MatchCorrectionState(original, players, rules, timeZone)
+        correction = MatchCorrectionState(original, (history as HistoryLoad.Ready).members, rules, timeZone)
     }
 
     private fun historyRecords(): List<SavedMatch> =
@@ -731,7 +749,7 @@ class ChronicleState internal constructor(
                         match
                     }
                 }, editor.timeZone)
-                history = HistoryLoad.Ready(days)
+                history = (history as HistoryLoad.Ready).copy(days = days)
                 selectedHistoryMatch = days.flatMap { it.matches }.first { it.id == request.original.id }
                 correctionSaved = true
                 correction = null
@@ -769,6 +787,10 @@ class ChronicleState internal constructor(
 
     internal suspend fun backFromHistory() {
         if (!isShowingHistory) return
+        if (csvExport != null) {
+            cancelCsvExport()
+            return
+        }
         val editor = correction
         if (editor != null) {
             if (editor.canEdit) {

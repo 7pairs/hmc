@@ -15,6 +15,12 @@ fun createAndroidContainer(context: Context): AppContainer {
             read = { preferences.getString(HISTORY_PLAYER_DISPLAY_KEY, null) },
             write = { preferences.edit().putString(HISTORY_PLAYER_DISPLAY_KEY, it).apply() },
         ),
+        CsvOrderStorage(
+            read = { id -> preferences.getString(CSV_ORDER_KEY_PREFIX + id, null)?.split('\n').orEmpty() },
+            write = { id, order ->
+                preferences.edit().putString(CSV_ORDER_KEY_PREFIX + id, order.joinToString("\n")).apply()
+            },
+        ),
     )
 }
 

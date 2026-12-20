@@ -84,12 +84,12 @@ internal class HistoryScreenCheck(private val repository: ChronicleRepository) {
                 return result
             }
 
-            override suspend fun history(leagueId: String): List<SavedMatch> {
+            override suspend fun standingsSource(leagueId: String): LeagueStandingsSource {
                 if (failNextRead) {
                     failNextRead = false
                     error("検証用の読み込み失敗")
                 }
-                return repository.history(leagueId)
+                return repository.standingsSource(leagueId)
             }
         },
         { Uuid.random().toString() },
@@ -167,9 +167,9 @@ internal class HistoryScreenCheck(private val repository: ChronicleRepository) {
                         Button(onClick = {
                             scope.launch {
                                 if (preparingHistory || state.screen != Screen.SCORES || !state.canEdit) return@launch
-                                failNextRead = true
                                 state.back()
                                 state.discardScore()
+                                failNextRead = true
                                 state.openHistory()
                             }
                         }) { Text("履歴の読み込み失敗を再現する") }

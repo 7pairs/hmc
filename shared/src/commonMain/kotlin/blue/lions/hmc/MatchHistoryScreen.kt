@@ -96,6 +96,11 @@ internal fun MatchHistoryScreen(state: ChronicleState, scope: CoroutineScope) {
 
 @Composable
 private fun MatchHistoryContent(state: ChronicleState, scope: CoroutineScope) {
+    val export = state.csvExport
+    if (export != null) {
+        ReconciliationCsvScreen(export, scope, state::cancelCsvExport)
+        return
+    }
     val selected = state.selectedHistoryMatch
     val correction = state.correction
     Column(Modifier.fillMaxSize()) {
@@ -204,12 +209,22 @@ private fun MatchHistoryListing(state: ChronicleState, scope: CoroutineScope) {
         for ((date, matches) in days) {
             item(key = "date:$date", contentType = dateContentType) {
                 Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-                    Text(
-                        date.label(),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                            .semantics { heading() },
-                        style = MaterialTheme.typography.titleSmall,
-                    )
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            date.label(),
+                            modifier = Modifier.weight(1f).semantics { heading() },
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        TextButton(onClick = {
+                            state.openCsvExport(
+                                date,
+                                HistoryListPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset),
+                            )
+                        }) { Text("CSVを出力") }
+                    }
                 }
             }
             items(matches, key = { "match:${it.id}" }, contentType = { display }) { match ->

@@ -115,18 +115,15 @@ private fun MatchFailureReason.message(calculation: MatchCalculation): String = 
     MatchFailureReason.UNSUPPORTED_TIE -> "3人以上が同点の半荘は紙に記録してください。"
 }
 
-private fun formatScore(score: Long): String {
+internal fun formatScore(score: Long): String {
     val sign = if (score < 0) "-" else ""
     val digits = score.toString().removePrefix("-")
     val grouped = digits.reversed().chunked(3).joinToString(",").reversed()
     return sign + grouped
 }
 
-internal fun formatPoints(tenths: Long): String {
-    val sign = when {
-        tenths > 0 -> "+"
-        tenths < 0 -> "-"
-        else -> ""
-    }
-    return "$sign${abs(tenths / 10)}.${abs(tenths % 10)} pt"
-}
+internal fun formatPoints(tenths: Long): String =
+    (if (tenths > 0) "+" else "") + formatDecimalPoints(tenths) + " pt"
+
+internal fun formatDecimalPoints(tenths: Long): String =
+    (if (tenths < 0) "-" else "") + "${abs(tenths / 10)}.${abs(tenths % 10)}"
