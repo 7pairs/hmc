@@ -315,7 +315,7 @@ private fun HistoryDetails(match: HistoryMatch, state: ChronicleState) {
     ) {
         item {
             Text("${match.date.label()}　${match.number}半荘目　${match.time}", style = MaterialTheme.typography.titleMedium)
-            Text("適用ルール ${match.saved.rule.name}")
+            Text("適用ルール ${match.saved.rule.displayName}")
             match.saved.remainingDeposits?.let { Text("残り供託 ${it}本") }
         }
         if (state.correctionSaved) item { Text("訂正を保存しました") }
@@ -390,7 +390,7 @@ private fun HistoryCorrection(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("${editor.originalNumber}半荘目", style = MaterialTheme.typography.titleMedium)
-        RuleSelector("適用ルール", editor.rule, editor.rules, editor.canEdit, editor::selectRule)
+        RuleSelector("適用ルール", editor.rule, editor.rules, editor.canEdit, editor::selectRule, allowOlder = true)
         if (editor.ruleChanged) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -400,7 +400,7 @@ private fun HistoryCorrection(
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("適用ルールを変更しました", style = MaterialTheme.typography.titleSmall)
-                    Text("変更前のルール ${editor.originalRule.name}", style = MaterialTheme.typography.bodySmall)
+                    Text("変更前のルール ${editor.originalRule.displayName}", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -424,7 +424,7 @@ private fun HistoryCorrection(
 
         ScoreResults(confirmation)
         if (editor.dateSaveError) Text(FUTURE_MATCH_DATE, color = MaterialTheme.colorScheme.error)
-        if (editor.ruleChanged) Text("適用ルールを${editor.rule.name}に変更して保存します。")
+        if (editor.ruleChanged) Text("適用ルールを${editor.rule.displayName}に変更して保存します。")
         Button(enabled = editor.canSave, onClick = {
             focusManager.clearFocus()
             scope.launch { state.saveCorrection() }

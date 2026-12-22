@@ -60,7 +60,7 @@ internal fun LeagueStandingsScreen(state: ChronicleState, scope: CoroutineScope)
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text("リーグ順位", style = MaterialTheme.typography.titleMedium)
-                state.defaultRule?.let { Text("既定ルール ${it.name}") }
+                state.defaultRule?.let { Text("既定ルール ${it.displayName}") }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         enabled = state.canAddMatch && !state.writingPlayer,

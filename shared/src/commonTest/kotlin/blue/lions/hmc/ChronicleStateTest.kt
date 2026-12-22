@@ -36,6 +36,71 @@ class ChronicleStateTest {
     )
 
     @Test
+    fun `system back goes through each level of rule management before returning to leagues`() = immediate {
+        state.loadLeagues()
+        state.openRuleManagement()
+        val manager = state.ruleManagement
+        manager.showRule(repository.mLeague.ruleId)
+        manager.newRule()
+        assertTrue(state.canUseSystemBack)
+        state.back()
+        assertNull(manager.editor)
+        assertEquals(repository.mLeague.ruleId, manager.selectedId)
+        assertEquals(Screen.RULES, state.screen)
+        state.back()
+        assertNull(manager.selectedId)
+        assertEquals(Screen.RULES, state.screen)
+        state.back()
+        assertEquals(Screen.LEAGUES, state.screen)
+        assertFalse(state.canUseSystemBack)
+    }
+
+    @Test
+    fun `a saved rule cannot be edited from stale data until the rule list is refreshed`() = immediate {
+        val first = repository.mLeague
+        var stored = first
+        var visible = listOf(first)
+        var failRead = true
+        var writes = 0
+        val backing = object : ChronicleRepository by repository {
+            override suspend fun rules(): List<MatchRule> {
+                check(!failRead) { "could not read rules" }
+                return listOf(stored)
+            }
+            override suspend fun leaguesUsingRule(ruleId: String) = emptyList<String>()
+            override suspend fun writeRule(id: String, versionId: String, original: MatchRule?, input: RuleInput): RuleWriteResult {
+                assertEquals(stored, original)
+                stored = stored.copy(id = versionId, number = stored.number + 1, points = input.points)
+                writes++
+                return RuleWriteResult.SAVED
+            }
+        }
+        val manager = RuleManagementState(backing, { "second" }) { visible = it }
+        manager.showRule(first.ruleId)
+        manager.edit(first)
+        assertNotNull(manager.editor).updatePoint(0, "60")
+        manager.save()
+        assertTrue(manager.readFailed)
+        assertEquals(first.ruleId, manager.savedRuleAwaitingRefresh)
+        assertEquals(listOf(first), visible)
+        manager.edit(first)
+        assertNull(manager.editor)
+        manager.reload()
+        assertEquals(first.ruleId, manager.savedRuleAwaitingRefresh)
+        assertEquals(1, writes)
+
+        failRead = false
+        manager.reload()
+        assertFalse(manager.readFailed)
+        assertNull(manager.savedRuleAwaitingRefresh)
+        assertEquals(first.ruleId, manager.selectedId)
+        assertEquals(listOf(stored), visible)
+        manager.edit(stored)
+        assertEquals(stored, manager.editor?.original)
+        assertEquals(1, writes)
+    }
+
+    @Test
     fun `exports only the selected league and date and restores history on cancel`() = immediate {
         loadRoster()
         val position = HistoryListPosition(3, 10)
@@ -981,6 +1046,32 @@ class ChronicleStateTest {
     }
 
     @Test
+    fun `shows a renamed rule immediately after reconciling an existing version`() = immediate {
+        loadRoster()
+        val match = correctionMatch()
+        val other = match.copy(id = "another", playedAtMillis = match.playedAtMillis + 60_000L)
+        repository.historyMatches = listOf(match, other)
+        state.openHistory()
+        state.openHistoryMatch(match.id, HistoryListPosition())
+        state.openCorrection()
+        correctScores(assertNotNull(state.correction))
+        repository.correctionResult = CorrectionResult.UNKNOWN
+        state.saveCorrection()
+        val request = repository.corrections.single()
+        val renamed = repository.mLeague.copy(name = "改名後")
+        repository.updatedRule = renamed
+        repository.correctionLookupResult = CorrectionResult.SAVED
+        state.reconcileCorrection()
+
+        assertEquals(listOf(request), repository.correctionLookups)
+        assertEquals(renamed, state.selectedHistoryMatch?.saved?.rule)
+        val matches = assertIs<HistoryLoad.Ready>(state.history).days.flatMap { it.matches }
+        assertEquals(renamed, matches.single { it.id == other.id }.saved.rule)
+        assertNull(state.correction)
+        assertTrue(state.correctionSaved)
+    }
+
+    @Test
     fun `opens the latest match after a correction conflict or returns to refreshed history if it is gone`() = immediate {
         loadRoster()
         val match = correctionMatch()
@@ -1564,6 +1655,7 @@ class ChronicleStateTest {
         var historyMatches = emptyList<SavedMatch>()
         val mLeague = MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30), "Mリーグ")
         val saikouisen = MatchRule(SAIKOUISEN_RULE_ID, SAIKOUISEN_CALCULATION, PlacementPoints(30, 10, -10, -30), "最高位戦")
+        var updatedRule: MatchRule? = null
         var rule = mLeague
         var saveResult = SaveResult.SAVED
         var lookup = SaveResult.UNKNOWN
@@ -1581,7 +1673,11 @@ class ChronicleStateTest {
         override suspend fun leaguePlayers(leagueId: String) =
             if (leagueId == "other") roster.take(4) else roster.toList()
         override suspend fun writeLeague(id: String, name: String, create: Boolean, ruleId: String) = error("unexpected league write")
-        override suspend fun rules() = listOf(mLeague, saikouisen, currentRule("other"))
+        override suspend fun rules() = listOf(mLeague, saikouisen, currentRule("other")).map { rule ->
+            updatedRule?.takeIf { it.id == rule.id } ?: rule
+        }
+        override suspend fun leaguesUsingRule(ruleId: String) = error("unexpected rule usage lookup")
+        override suspend fun writeRule(id: String, versionId: String, original: MatchRule?, input: RuleInput) = error("unexpected rule write")
         override suspend fun updateLeagueRule(leagueId: String, ruleId: String): Boolean = error("unexpected rule change")
         override suspend fun addMembers(leagueId: String, playerIds: Set<String>) = error("unexpected membership write")
         override suspend fun currentRule(leagueId: String) = when {
