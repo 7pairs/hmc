@@ -68,6 +68,7 @@ fun App(state: ChronicleState, scope: CoroutineScope) {
                 Screen.LEAGUES -> LeagueListScreen(state, scope)
                 Screen.LEAGUE_NAME -> LeagueNameScreen(state, scope)
                 Screen.LEAGUE_RULE -> LeagueRuleScreen(state, scope)
+                Screen.RULES -> RuleManagementScreen(state, scope)
                 Screen.PLAYERS -> LeagueMembersScreen(state, scope)
                 Screen.PLAYER_NAME -> PlayerNameScreen(state, scope)
                 Screen.MEMBER_PICKER -> MemberPickerScreen(state, scope)
@@ -127,7 +128,9 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
         ) {
             Text(checkNotNull(state.activeLeague).name)
             val rule = checkNotNull(state.appliedRule)
-            RuleSelector("適用ルール", rule, state.rules, state.canEdit, state::selectAppliedRule)
+            RuleSelector("適用ルール", rule, state.scoreRuleOptions, state.canEdit, state::selectAppliedRule, allowOlder = true) {
+                scope.launch { state.retryScoreRules() }
+            }
             Text("点単位で入力してください（例 35000、-1100）。")
 
             ScoreFields(state.fields, state.seats, state.players, state.canEdit, visibleConfirmation, state::select)
@@ -319,25 +322,99 @@ private fun PlayerSelector(
 @Composable
 internal fun RuleSelector(
     label: String,
+    rule: MatchRule,
+    options: MatchRuleOptions,
+    canEdit: Boolean,
+    onSelect: (MatchRule) -> Unit,
+    allowOlder: Boolean = false,
+    onRetry: () -> Unit,
+) {
+    RuleSelector(
+        label, rule, (options as? MatchRuleOptions.Ready)?.rules.orEmpty(),
+        canEdit && options is MatchRuleOptions.Ready, onSelect, allowOlder,
+    )
+    when (options) {
+        MatchRuleOptions.Loading -> Text("変更先のルールを読み込み中")
+        MatchRuleOptions.Failed -> {
+            Text("変更先のルールを読み込めませんでした。", color = MaterialTheme.colorScheme.error)
+            TextButton(enabled = canEdit, onClick = onRetry) { Text("ルールを読み込み直す") }
+        }
+        is MatchRuleOptions.Ready -> Unit
+    }
+}
+
+@Composable
+internal fun RuleSelector(
+    label: String,
     selected: MatchRule,
     rules: List<MatchRule>,
     enabled: Boolean,
     onSelect: (MatchRule) -> Unit,
+    allowOlder: Boolean = false,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var choosing by remember { mutableStateOf(false) }
+    var showOlder by remember { mutableStateOf(false) }
+    var inspecting by remember { mutableStateOf<MatchRule?>(null) }
+    val latest = rules.latestRules()
+    val latestIds = latest.mapTo(mutableSetOf()) { it.id }
+    val previous = rules.filter { it.id !in latestIds }
     Column {
         Text(label)
-        Box {
-            OutlinedButton(enabled = enabled, onClick = { expanded = true }) { Text(selected.name) }
-            DropdownMenu(expanded = enabled && expanded, onDismissRequest = { expanded = false }) {
-                rules.forEach { rule ->
-                    DropdownMenuItem(text = { Text(rule.name) }, onClick = {
-                        expanded = false
-                        onSelect(rule)
-                    })
-                }
-            }
+        OutlinedButton(enabled = enabled, onClick = {
+            showOlder = false
+            inspecting = null
+            choosing = true
+        }) { Text(selected.displayName) }
+    }
+    if (choosing && enabled) {
+        val details = inspecting
+        fun close() {
+            if (details == null) choosing = false else inspecting = null
         }
+        fun select(rule: MatchRule) {
+            choosing = false
+            onSelect(rule)
+        }
+        AlertDialog(
+            onDismissRequest = ::close,
+            title = { Text(details?.displayName ?: "${label}を選ぶ") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (details != null) {
+                        RuleVersionDetails(details)
+                    } else {
+                        val choices = if (allowOlder) latest + previous.filter { it.id == selected.id }
+                        else rules.filter { it.preset || it.id in latestIds }
+                        choices.forEach { rule ->
+                            val chosen = if (rule.id == selected.id) "（選択中）" else ""
+                            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                                if (allowOlder && rule.id !in latestIds) inspecting = rule else select(rule)
+                            }) {
+                                Text(rule.displayName + chosen + if (allowOlder && rule.id !in latestIds) " 設定を見る" else "")
+                            }
+                        }
+                        val hiddenVersions = previous.filter { it.id != selected.id }
+                        if (allowOlder && hiddenVersions.isNotEmpty()) {
+                            TextButton(onClick = { showOlder = !showOlder }) {
+                                Text(if (showOlder) "過去の版を閉じる" else "過去の版を表示")
+                            }
+                            if (showOlder) hiddenVersions.forEach { rule ->
+                                OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { inspecting = rule }) {
+                                    Text("${rule.displayName} 設定を見る")
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (details == null) TextButton(onClick = ::close) { Text("閉じる") }
+                else TextButton(onClick = { select(details) }) { Text("この版を使う") }
+            },
+            dismissButton = {
+                if (details != null) TextButton(onClick = ::close) { Text("戻る") }
+            },
+        )
     }
 }
 
@@ -412,6 +489,7 @@ private fun LeagueListScreen(state: ChronicleState, scope: CoroutineScope) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text("リーグ一覧", style = MaterialTheme.typography.headlineSmall)
+        OutlinedButton(onClick = state::openRuleManagement) { Text("ルール管理") }
         state.leagues.forEach { league ->
             OutlinedButton(
                 modifier = Modifier.fillMaxWidth(),
@@ -473,11 +551,13 @@ private fun LeagueRuleScreen(state: ChronicleState, scope: CoroutineScope) {
         TextButton(enabled = !state.writingPlayer, onClick = { scope.launch { state.back() } }) { Text("戻る") }
         Text("既定ルールを変更", style = MaterialTheme.typography.headlineSmall)
         Text(checkNotNull(state.activeLeague).name)
-        RuleSelector("既定ルール", checkNotNull(state.leagueRuleSelection), state.rules, !state.writingPlayer, state::selectLeagueRule)
+        RuleSelector("既定ルール", checkNotNull(state.leagueRuleSelection), state.leagueRuleOptions, !state.writingPlayer, state::selectLeagueRule) {
+            scope.launch { state.retryLeagueRuleOptions() }
+        }
         if (state.leagueRuleSaveFailed) {
             Text("既定ルールを保存できませんでした。もう一度お試しください。", color = MaterialTheme.colorScheme.error)
         }
-        Button(enabled = !state.writingPlayer, onClick = { scope.launch { state.saveLeagueRule() } }) {
+        Button(enabled = state.canSaveLeagueRule, onClick = { scope.launch { state.saveLeagueRule() } }) {
             Text("変更する")
         }
     }

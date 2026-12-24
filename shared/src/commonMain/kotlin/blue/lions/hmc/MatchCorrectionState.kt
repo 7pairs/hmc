@@ -13,11 +13,16 @@ import kotlinx.datetime.TimeZone
 
 internal enum class CorrectionState { EDITING, SAVING, RETRY, UNKNOWN, CHECKING, CONFLICT, RELOADING, RELOAD_FAILED }
 
+internal sealed interface MatchRuleOptions {
+    data object Loading : MatchRuleOptions
+    data object Failed : MatchRuleOptions
+    data class Ready(val rules: List<MatchRule>) : MatchRuleOptions
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 internal class MatchCorrectionState(
     match: HistoryMatch,
     players: List<Player>,
-    val rules: List<MatchRule>,
     val timeZone: TimeZone,
 ) {
     val originalNumber = match.number
@@ -30,6 +35,8 @@ internal class MatchCorrectionState(
     private val names = playersById.mapValues { (_, player) -> player.name }
 
     val fields = ordered.map { TextFieldState(it.score.toString()) }
+    var ruleOptions by mutableStateOf<MatchRuleOptions>(MatchRuleOptions.Loading)
+    private val rules get() = (ruleOptions as? MatchRuleOptions.Ready)?.rules.orEmpty()
     var rule by mutableStateOf(originalRule)
         private set
     private var depositDraft by mutableStateOf(originalDeposit.orEmpty())

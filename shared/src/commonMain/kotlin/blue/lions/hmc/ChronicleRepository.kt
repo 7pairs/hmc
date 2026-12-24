@@ -17,16 +17,34 @@ internal data class MatchRule(
     val calculation: String,
     val points: PlacementPoints,
     val name: String,
+    val ruleId: String = id,
+    val preset: Boolean = false,
+    val number: Int = 1,
+    val label: String? = null,
 ) {
     val method: MatchCalculation get() = MatchCalculation.entries.first { it.id == calculation }
+    val versionName: String get() = label?.let { "第${number}版・$it" } ?: "第${number}版"
+    val displayName: String get() = "$name（$versionName）"
 }
+
+internal fun List<MatchRule>.latestRules(): List<MatchRule> =
+    groupBy { it.ruleId }.values.map { versions -> versions.maxBy { it.number } }
+
+internal data class RuleInput(
+    val name: String,
+    val method: MatchCalculation,
+    val points: PlacementPoints,
+    val label: String,
+)
+
+internal enum class RuleWriteResult { SAVED, EMPTY, DUPLICATE, STALE, FAILED }
 internal enum class Seat { EAST, SOUTH, WEST, NORTH }
 internal data class SeatScore(val seat: Seat, val playerId: String, val score: Int)
 internal data class MatchRecord(
     val id: String,
     val savedAtMillis: Long,
     val leagueId: String,
-    val ruleId: String,
+    val ruleId: String, // The saved version ID. Old Android task snapshots use this field name.
     val seats: List<SeatScore>,
     val playedAtMillis: Long = savedAtMillis,
 )
@@ -69,6 +87,9 @@ internal interface ChronicleRepository {
     suspend fun leagues(): List<LeagueSummary>
     suspend fun writeLeague(id: String, name: String, create: Boolean, ruleId: String = INITIAL_RULE_ID): NameResult
     suspend fun rules(): List<MatchRule>
+    suspend fun ruleVersion(id: String): MatchRule?
+    suspend fun leaguesUsingRule(ruleId: String): List<String>
+    suspend fun writeRule(id: String, versionId: String, original: MatchRule?, input: RuleInput): RuleWriteResult
     suspend fun updateLeagueRule(leagueId: String, ruleId: String): Boolean
     suspend fun leaguePlayers(leagueId: String): List<Player>
     suspend fun addMembers(leagueId: String, playerIds: Set<String>): Boolean

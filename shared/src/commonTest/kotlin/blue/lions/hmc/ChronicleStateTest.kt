@@ -36,6 +36,71 @@ class ChronicleStateTest {
     )
 
     @Test
+    fun `system back goes through each level of rule management before returning to leagues`() = immediate {
+        state.loadLeagues()
+        state.openRuleManagement()
+        val manager = state.ruleManagement
+        manager.showRule(repository.mLeague.ruleId)
+        manager.newRule()
+        assertTrue(state.canUseSystemBack)
+        state.back()
+        assertNull(manager.editor)
+        assertEquals(repository.mLeague.ruleId, manager.selectedId)
+        assertEquals(Screen.RULES, state.screen)
+        state.back()
+        assertNull(manager.selectedId)
+        assertEquals(Screen.RULES, state.screen)
+        state.back()
+        assertEquals(Screen.LEAGUES, state.screen)
+        assertFalse(state.canUseSystemBack)
+    }
+
+    @Test
+    fun `a saved rule cannot be edited from stale data until the rule list is refreshed`() = immediate {
+        val first = repository.mLeague
+        var stored = first
+        var visible = listOf(first)
+        var failRead = true
+        var writes = 0
+        val backing = object : ChronicleRepository by repository {
+            override suspend fun rules(): List<MatchRule> {
+                check(!failRead) { "could not read rules" }
+                return listOf(stored)
+            }
+            override suspend fun leaguesUsingRule(ruleId: String) = emptyList<String>()
+            override suspend fun writeRule(id: String, versionId: String, original: MatchRule?, input: RuleInput): RuleWriteResult {
+                assertEquals(stored, original)
+                stored = stored.copy(id = versionId, number = stored.number + 1, points = input.points)
+                writes++
+                return RuleWriteResult.SAVED
+            }
+        }
+        val manager = RuleManagementState(backing, { "second" }) { visible = it }
+        manager.showRule(first.ruleId)
+        manager.edit(first)
+        assertNotNull(manager.editor).updatePoint(0, "60")
+        manager.save()
+        assertTrue(manager.readFailed)
+        assertEquals(first.ruleId, manager.savedRuleAwaitingRefresh)
+        assertEquals(listOf(first), visible)
+        manager.edit(first)
+        assertNull(manager.editor)
+        manager.reload()
+        assertEquals(first.ruleId, manager.savedRuleAwaitingRefresh)
+        assertEquals(1, writes)
+
+        failRead = false
+        manager.reload()
+        assertFalse(manager.readFailed)
+        assertNull(manager.savedRuleAwaitingRefresh)
+        assertEquals(first.ruleId, manager.selectedId)
+        assertEquals(listOf(stored), visible)
+        manager.edit(stored)
+        assertEquals(stored, manager.editor?.original)
+        assertEquals(1, writes)
+    }
+
+    @Test
     fun `exports only the selected league and date and restores history on cancel`() = immediate {
         loadRoster()
         val position = HistoryListPosition(3, 10)
@@ -489,9 +554,13 @@ class ChronicleStateTest {
         assertEquals("other", restoredAgain.activeLeague?.id)
         assertEquals(Screen.SCORES, restoredAgain.screen)
         assertEquals("45000", restoredAgain.fields[0].text.toString())
+        val currentOptions = assertIs<MatchRuleOptions.Ready>(restored.scoreRuleOptions)
+        repository.pauseRules = true
         oldRead.resume(LeagueStandingsSource(repository.roster, emptyList()))
+        assertTrue(repository.ruleReads.isEmpty())
         restoring.check()
         assertEquals(Screen.SCORES, restored.screen)
+        assertEquals(currentOptions, restored.scoreRuleOptions)
     }
 
     @Test
@@ -576,6 +645,58 @@ class ChronicleStateTest {
         assertFalse(state.canSave)
         assertEquals(HistoryListPosition(), state.historyListPosition)
         assertNull(state.historyReturnMatchId)
+    }
+
+    @Test
+    fun `opens history and exports the remaining matches when rule candidates cannot be loaded`() = immediate {
+        loadRoster()
+        val first = historyMatch("first")
+        val second = first.copy(id = "second", playedAtMillis = first.playedAtMillis + 60_000L)
+        repository.historyMatches = listOf(first, second)
+        repository.failRules = true
+
+        state.openHistory()
+        assertIs<HistoryLoad.Ready>(state.history)
+        state.openHistoryMatch(second.id, HistoryListPosition())
+        assertEquals(second, state.selectedHistoryMatch?.saved)
+        state.openDeletionConfirmation()
+        state.deleteHistoryMatch()
+
+        val day = assertIs<HistoryLoad.Ready>(state.history).days.single()
+        assertEquals(first, day.matches.single().saved)
+        state.openCsvExport(day.date, HistoryListPosition())
+        assertNotNull(state.csvExport).share { csv ->
+            assertEquals(2, csv.bytes.decodeToString().split("\r\n").size)
+            CsvShareResult.OPENED
+        }
+    }
+
+    @Test
+    fun `corrects scores with the saved rule and can retry loading rule candidates`() = immediate {
+        loadRoster()
+        val match = correctionMatch()
+        repository.failRules = true
+        val editor = openCorrection(match)
+        assertEquals(MatchRuleOptions.Failed, editor.ruleOptions)
+        assertEquals(match.rule, editor.rule)
+        editor.selectRule(repository.saikouisen)
+        assertEquals(match.rule, editor.rule)
+        correctScores(editor)
+        state.saveCorrection()
+        assertEquals(match.rule.id, repository.corrections.single().ruleId)
+        assertEquals(match.rule, state.selectedHistoryMatch?.saved?.rule)
+
+        state.openCorrection()
+        val reopened = assertNotNull(state.correction)
+        assertEquals("45000", reopened.fields.first().text.toString())
+        assertEquals(MatchRuleOptions.Failed, reopened.ruleOptions)
+        reopened.fields.first().setTextAndPlaceCursorAtEnd("45100")
+        repository.failRules = false
+        state.retryCorrectionRules()
+        assertIs<MatchRuleOptions.Ready>(reopened.ruleOptions)
+        assertEquals("45100", reopened.fields.first().text.toString())
+        reopened.selectRule(repository.saikouisen)
+        assertEquals(repository.saikouisen, reopened.rule)
     }
 
     @Test
@@ -981,6 +1102,74 @@ class ChronicleStateTest {
     }
 
     @Test
+    fun `returns to details before refreshing renamed rules after reconciliation`() = immediate {
+        loadRoster()
+        val match = correctionMatch()
+        val other = match.copy(id = "another", playedAtMillis = match.playedAtMillis + 60_000L)
+        repository.historyMatches = listOf(match, other)
+        state.openHistory()
+        state.openHistoryMatch(match.id, HistoryListPosition())
+        state.openCorrection()
+        correctScores(assertNotNull(state.correction))
+        repository.correctionResult = CorrectionResult.UNKNOWN
+        state.saveCorrection()
+        val request = repository.corrections.single()
+        val renamed = repository.mLeague.copy(name = "改名後")
+        repository.correctionLookupResult = CorrectionResult.SAVED
+        repository.pauseRules = true
+        val reconciled = start { state.reconcileCorrection() }
+
+        assertEquals(listOf(request), repository.correctionLookups)
+        assertNull(state.correction)
+        assertTrue(state.correctionSaved)
+        assertEquals(match.rule, state.selectedHistoryMatch?.saved?.rule)
+        assertEquals(45_000, state.selectedHistoryMatch?.saved?.seats?.first()?.score)
+        repository.ruleReads.single().resume(listOf(renamed))
+        reconciled.check()
+
+        assertEquals(renamed, state.selectedHistoryMatch?.saved?.rule)
+        val matches = assertIs<HistoryLoad.Ready>(state.history).days.flatMap { it.matches }
+        assertEquals(renamed, matches.single { it.id == other.id }.saved.rule)
+    }
+
+    @Test
+    fun `saves with rule reads pending and refreshes names without switching the open match`() = immediate {
+        loadRoster()
+        val match = correctionMatch()
+        val other = match.copy(id = "another", playedAtMillis = match.playedAtMillis + 60_000L)
+        repository.historyMatches = listOf(match, other)
+        state.openHistory()
+        state.openHistoryMatch(match.id, HistoryListPosition())
+
+        repository.pauseRules = true
+        val opening = start { state.openCorrection() }
+        val editor = assertNotNull(state.correction)
+        assertEquals(MatchRuleOptions.Loading, editor.ruleOptions)
+        correctScores(editor)
+        val saved = start { state.saveCorrection() }
+        assertEquals(match.rule.id, repository.corrections.single().ruleId)
+        assertNull(state.correction)
+        assertTrue(state.correctionSaved)
+        assertEquals(match.id, state.selectedHistoryMatch?.id)
+        assertEquals(45_000, state.selectedHistoryMatch?.saved?.seats?.first()?.score)
+
+        state.backFromHistory()
+        state.openHistoryMatch(other.id, HistoryListPosition())
+        val selected = assertNotNull(state.selectedHistoryMatch)
+        val renamed = match.rule.copy(name = "改名後")
+        assertEquals(2, repository.ruleReads.size)
+        repository.ruleReads[1].resume(listOf(renamed))
+        repository.ruleReads[0].resume(listOf(renamed))
+        saved.check()
+        opening.check()
+        assertEquals(selected.copy(saved = other.copy(rule = renamed)), state.selectedHistoryMatch)
+        val matches = assertIs<HistoryLoad.Ready>(state.history).days.flatMap { it.matches }
+        assertTrue(matches.all { it.saved.rule == renamed })
+        assertEquals(45_000, matches.single { it.id == match.id }.saved.seats.first().score)
+        assertFalse(state.correctionSaved)
+    }
+
+    @Test
     fun `opens the latest match after a correction conflict or returns to refreshed history if it is gone`() = immediate {
         loadRoster()
         val match = correctionMatch()
@@ -1383,6 +1572,146 @@ class ChronicleStateTest {
     }
 
     @Test
+    fun `records a match with the league default while rule candidates are loading`() = immediate {
+        loadRoster()
+        repository.pauseRules = true
+        val opening = start { state.showScores() }
+        assertEquals(Screen.SCORES, state.screen)
+        assertEquals(repository.mLeague, state.appliedRule)
+        assertEquals(MatchRuleOptions.Loading, state.scoreRuleOptions)
+
+        fillAndConfirmMatch()
+        state.save()
+        assertEquals(repository.mLeague.id, repository.saves.single().ruleId)
+        assertEquals(Screen.STANDINGS, state.screen)
+
+        val nextOpening = start { state.showScores() }
+        repository.ruleReads[0].resume(listOf(repository.saikouisen))
+        opening.check()
+        assertEquals(MatchRuleOptions.Loading, state.scoreRuleOptions)
+        assertEquals(repository.mLeague, state.appliedRule)
+        repository.ruleReads[1].resume(listOf(repository.mLeague, repository.saikouisen))
+        nextOpening.check()
+        assertIs<MatchRuleOptions.Ready>(state.scoreRuleOptions)
+    }
+
+    @Test
+    fun `restores confirmed scores with their recorded version when rule candidates fail`() = immediate {
+        prepareMatch()
+        val draft = state.taskDraft()
+        val confirmation = state.visibleConfirmation
+        repository.rule = repository.saikouisen
+        repository.failRules = true
+
+        val restored = ChronicleState(repository, { "restored-match" }, { now }, draft)
+        restored.loadLeagues()
+        assertEquals(Screen.SCORES, restored.screen)
+        assertEquals(MatchRuleOptions.Failed, restored.scoreRuleOptions)
+        assertEquals(repository.mLeague, restored.appliedRule)
+        assertEquals(draft.seats, restored.seats)
+        assertEquals(confirmation, restored.visibleConfirmation)
+        assertTrue(restored.canSave)
+
+        restored.save()
+        assertEquals(Screen.STANDINGS, restored.screen)
+        assertEquals(repository.mLeague.id, repository.saves.single().ruleId)
+    }
+
+    @Test
+    fun `restores and reconciles the original save while rule candidates are loading`() = immediate {
+        prepareMatch()
+        repository.pause = true
+        val interrupted = start { state.save() }
+        val original = repository.saves.single()
+        val draft = state.taskDraft()
+        assertEquals(SaveState.WORKING, draft.saveState)
+        repository.pending!!.resume(SaveResult.UNKNOWN)
+        interrupted.check()
+
+        repository.rule = repository.saikouisen
+        repository.pauseRules = true
+        repository.lookup = SaveResult.SAVED
+        val restored = ChronicleState(repository, { error("unexpected ID") }, { error("unexpected time") }, draft)
+        val restoring = start { restored.loadLeagues() }
+        assertEquals(Screen.SCORES, restored.screen)
+        assertEquals(MatchRuleOptions.Loading, restored.scoreRuleOptions)
+        assertEquals(repository.mLeague, restored.appliedRule)
+        assertEquals(SaveState.UNKNOWN, restored.saveState)
+
+        restored.reconcile()
+        assertEquals(Screen.STANDINGS, restored.screen)
+        assertEquals(listOf(original), repository.lookups)
+        assertEquals(listOf(original), repository.saves)
+        repository.ruleReads.single().resumeWithException(IllegalStateException("rule read failed"))
+        restoring.check()
+        assertEquals(Screen.STANDINGS, restored.screen)
+    }
+
+    @Test
+    fun `loads and retries missing default rule candidates after saving a restored match`() = immediate {
+        prepareMatch()
+        val draft = state.taskDraft()
+        repository.pauseRules = true
+        val restored = ChronicleState(repository, { "restored-match" }, { now }, draft)
+        val restoring = start { restored.loadLeagues() }
+        assertEquals(Screen.SCORES, restored.screen)
+        restored.save()
+        assertEquals(Screen.STANDINGS, restored.screen)
+
+        val opening = start { restored.openLeagueRule() }
+        assertEquals(Screen.LEAGUE_RULE, restored.screen)
+        assertEquals(repository.mLeague, restored.leagueRuleSelection)
+        assertEquals(MatchRuleOptions.Loading, restored.leagueRuleOptions)
+        restored.saveLeagueRule()
+        assertTrue(repository.leagueRuleUpdates.isEmpty())
+
+        repository.ruleReads[0].resume(listOf(repository.mLeague))
+        restoring.check()
+        assertEquals(MatchRuleOptions.Loading, restored.leagueRuleOptions)
+        repository.ruleReads[1].resumeWithException(IllegalStateException("rule read failed"))
+        opening.check()
+        assertEquals(MatchRuleOptions.Failed, restored.leagueRuleOptions)
+        assertFalse(restored.canSaveLeagueRule)
+
+        repository.pauseRules = false
+        restored.retryLeagueRuleOptions()
+        assertIs<MatchRuleOptions.Ready>(restored.leagueRuleOptions)
+        restored.selectLeagueRule(repository.saikouisen)
+        restored.saveLeagueRule()
+        assertEquals(listOf(INITIAL_LEAGUE_ID to repository.saikouisen.id), repository.leagueRuleUpdates)
+        assertEquals(Screen.STANDINGS, restored.screen)
+        assertEquals(repository.saikouisen, restored.defaultRule)
+    }
+
+    @Test
+    fun `retries loading rule candidates without changing confirmed match input`() = immediate {
+        loadRoster()
+        repository.failRules = true
+        state.showScores()
+        assertEquals(Screen.SCORES, state.screen)
+        assertFalse(state.scoreOpenFailed)
+        assertEquals(MatchRuleOptions.Failed, state.scoreRuleOptions)
+
+        fillAndConfirmMatch()
+        val seats = state.seats
+        val scores = state.fields.map { it.text.toString() }
+        val confirmed = state.visibleConfirmation
+        state.selectAppliedRule(repository.saikouisen)
+        assertEquals(repository.mLeague, state.appliedRule)
+        repository.failRules = false
+        state.retryScoreRules()
+        assertIs<MatchRuleOptions.Ready>(state.scoreRuleOptions)
+        assertEquals(seats, state.seats)
+        assertEquals(scores, state.fields.map { it.text.toString() })
+        assertEquals(confirmed, state.visibleConfirmation)
+        assertTrue(state.canSave)
+
+        state.selectAppliedRule(repository.saikouisen)
+        assertEquals(repository.saikouisen, state.appliedRule)
+        assertFalse(state.canSave)
+    }
+
+    @Test
     fun `keeps the league default captured at opening and applies a rule override only to that match and its retries`() = immediate {
         loadRoster()
         state.showScores()
@@ -1544,6 +1873,7 @@ class ChronicleStateTest {
         val roster = mutableListOf<Player>()
         val saves = mutableListOf<MatchRecord>()
         val lookups = mutableListOf<MatchRecord>()
+        val leagueRuleUpdates = mutableListOf<Pair<String, String>>()
         val corrections = mutableListOf<MatchCorrection>()
         val correctionLookups = mutableListOf<MatchCorrection>()
         val deletions = mutableListOf<MatchRecord>()
@@ -1555,6 +1885,9 @@ class ChronicleStateTest {
         var deletionRequest: Continuation<DeletionResult>? = null
         var deletionLookupRequest: Continuation<DeletionResult>? = null
         var failHistory = false
+        var failRules = false
+        var pauseRules = false
+        val ruleReads = mutableListOf<Continuation<List<MatchRule>>>()
         var correctionResult = CorrectionResult.SAVED
         var correctionLookupResult = CorrectionResult.UNKNOWN
         var pauseCorrection = false
@@ -1581,8 +1914,21 @@ class ChronicleStateTest {
         override suspend fun leaguePlayers(leagueId: String) =
             if (leagueId == "other") roster.take(4) else roster.toList()
         override suspend fun writeLeague(id: String, name: String, create: Boolean, ruleId: String) = error("unexpected league write")
-        override suspend fun rules() = listOf(mLeague, saikouisen, currentRule("other"))
-        override suspend fun updateLeagueRule(leagueId: String, ruleId: String): Boolean = error("unexpected rule change")
+        override suspend fun rules(): List<MatchRule> {
+            check(!failRules) { "rule read failed" }
+            if (pauseRules) return suspendCoroutine { ruleReads += it }
+            return ruleVersions()
+        }
+        override suspend fun ruleVersion(id: String) = ruleVersions().find { it.id == id }
+        private suspend fun ruleVersions() = listOf(mLeague, saikouisen, currentRule("other"))
+        override suspend fun leaguesUsingRule(ruleId: String) = error("unexpected rule usage lookup")
+        override suspend fun writeRule(id: String, versionId: String, original: MatchRule?, input: RuleInput) = error("unexpected rule write")
+        override suspend fun updateLeagueRule(leagueId: String, ruleId: String): Boolean {
+            check(leagueId == INITIAL_LEAGUE_ID)
+            rule = checkNotNull(ruleVersion(ruleId))
+            leagueRuleUpdates += leagueId to ruleId
+            return true
+        }
         override suspend fun addMembers(leagueId: String, playerIds: Set<String>) = error("unexpected membership write")
         override suspend fun currentRule(leagueId: String) = when {
             leagueId == "other" -> rule.copy(id = "other-rule", points = PlacementPoints(60, 0, -10, -30))

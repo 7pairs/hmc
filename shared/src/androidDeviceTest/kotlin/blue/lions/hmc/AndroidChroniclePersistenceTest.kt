@@ -17,6 +17,18 @@ class AndroidChroniclePersistenceTest {
     fun keepsExistingMatchesAndCorrectedResultsAcrossRulesAfterMigratingFromVersionTwo() = exercise { migratesVersionTwoThenPreservesMixedRuleResults() }
 
     @Test
+    fun migratesVersionFourRulesAndKeepsTheirReferences() = exercise { migratesVersionFourRulesAndKeepsTheirReferences() }
+
+    @Test
+    fun userRuleEditsKeepSavedVersionsAndRejectStaleWrites() = exercise { userRuleEditsKeepSavedVersionsAndRejectStaleWrites() }
+
+    @Test
+    fun copiesPresetOnlyWhenSavedThroughRuleManagement() = exercise { copiesPresetOnlyWhenSavedThroughRuleManagement() }
+
+    @Test
+    fun aTestPresetMigrationDoesNotChangeExistingPinnedVersions() = exercise { aTestPresetMigrationDoesNotChangeExistingPinnedVersions() }
+
+    @Test
     fun detectsPlayedAtConflictsAndRollsBackAFailedScoreAndDateCorrection() =
         exercise { comparesPlayedAtAndRollsBackACombinedCorrection() }
 

@@ -60,7 +60,7 @@ internal fun LeagueStandingsScreen(state: ChronicleState, scope: CoroutineScope)
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text("リーグ順位", style = MaterialTheme.typography.titleMedium)
-                state.defaultRule?.let { Text("既定ルール ${it.name}") }
+                state.defaultRule?.let { Text("既定ルール ${it.displayName}") }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         enabled = state.canAddMatch && !state.writingPlayer,
@@ -77,7 +77,7 @@ internal fun LeagueStandingsScreen(state: ChronicleState, scope: CoroutineScope)
                     TextButton(enabled = !state.writingPlayer, onClick = { state.openLeagueName(create = false) }) {
                         Text("リーグ名を変更")
                     }
-                    TextButton(enabled = state.defaultRule != null && !state.writingPlayer, onClick = state::openLeagueRule) {
+                    TextButton(enabled = state.defaultRule != null && !state.writingPlayer, onClick = { scope.launch { state.openLeagueRule() } }) {
                         Text("既定ルールを変更")
                     }
                 }

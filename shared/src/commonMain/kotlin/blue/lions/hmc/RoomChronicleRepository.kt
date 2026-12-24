@@ -33,7 +33,8 @@ internal class RoomChronicleRepository(
                 connection.immediateTransaction {
                     if (dao.otherLeagueWithName(id, trimmed) != null) return@immediateTransaction NameResult.DUPLICATE
                     if (create) {
-                        dao.insertLeague(LeagueEntity(id, trimmed, ruleId))
+                        val version = dao.ruleVersion(ruleId) ?: return@immediateTransaction NameResult.FAILED
+                        dao.insertLeague(LeagueEntity(id, trimmed, version.version.ruleId, version.version.id.takeIf { version.preset }))
                     } else if (dao.renameLeague(id, trimmed) != 1) {
                         return@immediateTransaction NameResult.FAILED
                     }
@@ -87,8 +88,47 @@ internal class RoomChronicleRepository(
 
     override suspend fun rules(): List<MatchRule> = dao.rules().map { it.toMatchRule() }
 
+    override suspend fun ruleVersion(id: String): MatchRule? = dao.ruleVersion(id)?.toMatchRule()
+
+    override suspend fun leaguesUsingRule(ruleId: String): List<String> = dao.leaguesUsingRule(ruleId)
+
+    override suspend fun writeRule(id: String, versionId: String, original: MatchRule?, input: RuleInput): RuleWriteResult {
+        val name = input.name.trim()
+        if (name.isEmpty()) return RuleWriteResult.EMPTY
+        return try {
+            database.useWriterConnection { connection ->
+                connection.immediateTransaction {
+                    val latest = dao.latestRuleVersion(id)?.toMatchRule()
+                    if (latest != original || latest?.preset == true) return@immediateTransaction RuleWriteResult.STALE
+                    if (dao.ruleIdByName(name)?.let { it != id } == true) return@immediateTransaction RuleWriteResult.DUPLICATE
+                    if (latest == null) {
+                        dao.insertRule(RuleEntity(id, name, preset = false))
+                    } else if (name != latest.name) {
+                        dao.renameRule(id, name)
+                    }
+                    if (latest == null || latest.method != input.method || latest.points != input.points) {
+                        val (first, second, third, fourth) = input.points
+                        dao.insertRuleVersion(
+                            RuleVersionEntity(versionId, id, (latest?.number ?: 0) + 1, input.label.trim().ifEmpty { null },
+                                input.method.id, first, second, third, fourth),
+                        )
+                    }
+                    RuleWriteResult.SAVED
+                }
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            RuleWriteResult.FAILED
+        }
+    }
+
     override suspend fun updateLeagueRule(leagueId: String, ruleId: String): Boolean = try {
-        dao.updateLeagueRule(leagueId, ruleId) == 1
+        database.useWriterConnection { connection ->
+            connection.immediateTransaction {
+                val version = dao.ruleVersion(ruleId) ?: return@immediateTransaction false
+                dao.updateLeagueRule(leagueId, version.version.ruleId, version.version.id.takeIf { version.preset }) == 1
+            }
+        }
     } catch (error: Exception) {
         if (error is CancellationException) throw error
         false
@@ -251,6 +291,7 @@ internal class RoomChronicleRepository(
 
     private fun MatchRecord.seatEntities() = seats.map { SeatEntity(id, it.seat.name, it.playerId, it.score) }
 
-    private fun RuleEntity.toMatchRule() =
-        MatchRule(id, calculation, PlacementPoints(first, second, third, fourth), name)
+    private fun RuleVersionRow.toMatchRule() = with(version) {
+        MatchRule(id, calculation, PlacementPoints(first, second, third, fourth), name, ruleId, preset, number, label)
+    }
 }

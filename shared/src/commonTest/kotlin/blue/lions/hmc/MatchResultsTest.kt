@@ -25,6 +25,20 @@ class MatchResultsTest {
     }
 
     @Test
+    fun `remaining deposits reduce the total by one point with custom placement points`() {
+        val result = calculateMatchResults(
+            RawScores(45_000, 34_000, 27_000, 13_000),
+            PlacementPoints(35, 10, -10, -30),
+            MatchCalculation.SAIKOUISEN,
+            deposits = 1,
+        )
+        assertEquals(
+            MatchResult.Success(listOf(PlayerResult(1, 500), PlayerResult(2, 140), PlayerResult(3, -130), PlayerResult(4, -470))),
+            result,
+        )
+    }
+
+    @Test
     fun `splits first and second place points under Saikouisen rules when players tie for first without deposits`() {
         val result = calculateMatchResults(
             RawScores(40_000, 25_000, 40_000, 15_000),
