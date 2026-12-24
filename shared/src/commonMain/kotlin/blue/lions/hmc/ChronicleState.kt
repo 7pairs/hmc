@@ -529,10 +529,7 @@ class ChronicleState internal constructor(
         val request = ++historyRequest
         history = HistoryLoad.Loading
         val result = try {
-            val loaded = readHistory(leagueId)
-            val versions = repository.rules()
-            if (isShowingHistory && request == historyRequest && activeLeague?.id == leagueId) rules = versions
-            loaded
+            readHistory(leagueId)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
             HistoryLoad.Failed
@@ -684,7 +681,7 @@ class ChronicleState internal constructor(
         deletionSucceeded = false
     }
 
-    internal fun openCorrection() {
+    internal suspend fun openCorrection() {
         val match = selectedHistoryMatch ?: return
         if (correction != null || deletionState != null || showDeletionConfirmation) return
         val timeZone = historyTimeZone()
@@ -692,7 +689,25 @@ class ChronicleState internal constructor(
             .flatMap { it.matches }.first { it.id == match.id }
         correctionSaved = false
         matchEditorSequence++
-        correction = MatchCorrectionState(original, (history as HistoryLoad.Ready).members, rules, timeZone)
+        val editor = MatchCorrectionState(original, (history as HistoryLoad.Ready).members, timeZone)
+        correction = editor
+        loadCorrectionRules(editor)
+    }
+
+    internal suspend fun retryCorrectionRules() {
+        val editor = correction ?: return
+        if (!editor.canEdit || editor.ruleOptions != CorrectionRuleOptions.Failed) return
+        editor.ruleOptions = CorrectionRuleOptions.Loading
+        loadCorrectionRules(editor)
+    }
+
+    private suspend fun loadCorrectionRules(editor: MatchCorrectionState) {
+        editor.ruleOptions = try {
+            CorrectionRuleOptions.Ready(repository.rules())
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            CorrectionRuleOptions.Failed
+        }
     }
 
     private fun historyRecords(): List<SavedMatch> =
@@ -753,24 +768,11 @@ class ChronicleState internal constructor(
     }
 
     private suspend fun applyCorrectionResult(editor: MatchCorrectionState, request: MatchCorrection, result: CorrectionResult) {
-        val currentRules = if (result == CorrectionResult.SAVED) {
-            try {
-                repository.rules()
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                // The write was confirmed even if its display names cannot be refreshed.
-                null
-            }
-        } else {
-            null
-        }
         if (result != CorrectionResult.UNKNOWN) editor.pending = null
         when (result) {
             CorrectionResult.SAVED -> {
-                if (currentRules != null) rules = currentRules
-                val namesByVersion = currentRules.orEmpty().associate { it.id to it.name }
                 val days = buildMatchHistory(historyRecords().map { match ->
-                    val updated = if (match.id == request.original.id) {
+                    if (match.id == request.original.id) {
                         match.copy(
                             playedAtMillis = request.playedAtMillis,
                             rule = editor.savedRule(request),
@@ -779,18 +781,45 @@ class ChronicleState internal constructor(
                     } else {
                         match
                     }
-                    val currentName = namesByVersion[updated.rule.id]
-                    if (currentName == null || currentName == updated.rule.name) updated
-                    else updated.copy(rule = updated.rule.copy(name = currentName))
                 }, editor.timeZone)
-                history = (history as HistoryLoad.Ready).copy(days = days)
-                selectedHistoryMatch = days.flatMap { it.matches }.first { it.id == request.original.id }
+                val savedHistory = (history as HistoryLoad.Ready).copy(days = days)
+                val savedMatch = days.asSequence().flatMap { it.matches }.first { it.id == request.original.id }
+                history = savedHistory
+                selectedHistoryMatch = savedMatch
                 correctionSaved = true
                 correction = null
+                refreshHistoryRuleNames(savedHistory, savedMatch)
             }
             CorrectionResult.RETRY -> editor.state = CorrectionState.RETRY
             CorrectionResult.UNKNOWN -> editor.state = CorrectionState.UNKNOWN
             CorrectionResult.CONFLICT -> editor.state = CorrectionState.CONFLICT
+        }
+    }
+
+    private suspend fun refreshHistoryRuleNames(savedHistory: HistoryLoad.Ready, savedMatch: HistoryMatch) {
+        val currentRules = try {
+            repository.rules()
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            return
+        }
+        if (!isShowingHistory || history !== savedHistory || correction != null) return
+        val selected = selectedHistoryMatch
+        if (selected != null && selected !== savedMatch) return
+
+        rules = currentRules
+        val namesByVersion = currentRules.associate { it.id to it.name }
+        val days = savedHistory.days.map { day ->
+            day.copy(matches = day.matches.map { match ->
+                val rule = match.saved.rule
+                val name = namesByVersion[rule.id]
+                if (name == null || name == rule.name) match
+                else match.copy(saved = match.saved.copy(rule = rule.copy(name = name)))
+            })
+        }
+        history = savedHistory.copy(days = days)
+        if (selected != null) {
+            selectedHistoryMatch = days.asSequence().flatMap { it.matches }.first { it.id == selected.id }
         }
     }
 

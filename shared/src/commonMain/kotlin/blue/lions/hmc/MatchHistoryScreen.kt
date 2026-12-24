@@ -131,7 +131,7 @@ private fun MatchHistoryContent(state: ChronicleState, scope: CoroutineScope) {
             HistoryCorrection(correction, state, scope)
         } else if (selected != null) {
             state.deletionState?.let { DeletionStatus(it, state, scope) }
-            HistoryDetails(selected, state)
+            HistoryDetails(selected, state, scope)
         } else {
             MatchHistoryListing(state, scope)
         }
@@ -306,7 +306,7 @@ private fun HistoryMatchRow(match: HistoryMatch, display: HistoryPlayerDisplay, 
 }
 
 @Composable
-private fun HistoryDetails(match: HistoryMatch, state: ChronicleState) {
+private fun HistoryDetails(match: HistoryMatch, state: ChronicleState, scope: CoroutineScope) {
     val actionsEnabled = state.deletionState == null && !state.showDeletionConfirmation
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
@@ -328,7 +328,7 @@ private fun HistoryDetails(match: HistoryMatch, state: ChronicleState) {
             }
         }
         item {
-            OutlinedButton(onClick = state::openCorrection, enabled = actionsEnabled) { Text("半荘を訂正") }
+            OutlinedButton(onClick = { scope.launch { state.openCorrection() } }, enabled = actionsEnabled) { Text("半荘を訂正") }
         }
         item {
             TextButton(
@@ -390,7 +390,21 @@ private fun HistoryCorrection(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("${editor.originalNumber}半荘目", style = MaterialTheme.typography.titleMedium)
-        RuleSelector("適用ルール", editor.rule, editor.rules, editor.canEdit, editor::selectRule, allowOlder = true)
+        val options = editor.ruleOptions
+        RuleSelector(
+            "適用ルール", editor.rule, (options as? CorrectionRuleOptions.Ready)?.rules.orEmpty(),
+            editor.canEdit && options is CorrectionRuleOptions.Ready, editor::selectRule, allowOlder = true,
+        )
+        when (options) {
+            CorrectionRuleOptions.Loading -> Text("変更先のルールを読み込み中")
+            CorrectionRuleOptions.Failed -> {
+                Text("変更先のルールを読み込めませんでした。", color = MaterialTheme.colorScheme.error)
+                TextButton(enabled = editor.canEdit, onClick = { scope.launch { state.retryCorrectionRules() } }) {
+                    Text("ルールを読み込み直す")
+                }
+            }
+            is CorrectionRuleOptions.Ready -> Unit
+        }
         if (editor.ruleChanged) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
