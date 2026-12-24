@@ -555,9 +555,13 @@ class ChronicleStateTest {
         assertEquals("other", restoredAgain.activeLeague?.id)
         assertEquals(Screen.SCORES, restoredAgain.screen)
         assertEquals("45000", restoredAgain.fields[0].text.toString())
+        val currentOptions = assertIs<MatchRuleOptions.Ready>(restored.scoreRuleOptions)
+        repository.pauseRules = true
         oldRead.resume(LeagueStandingsSource(repository.roster, emptyList()))
+        assertTrue(repository.ruleReads.isEmpty())
         restoring.check()
         assertEquals(Screen.SCORES, restored.screen)
+        assertEquals(currentOptions, restored.scoreRuleOptions)
     }
 
     @Test

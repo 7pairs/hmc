@@ -202,6 +202,7 @@ class ChronicleState internal constructor(
         loadingLeagues = true
         screen = Screen.LOADING
         var restoredStandings = false
+        var restoredScoreEditor: Int? = null
         try {
             val loaded = repository.leagues()
             val draft = restoring
@@ -225,7 +226,7 @@ class ChronicleState internal constructor(
                     ?: savedDraft.confirmedRuleId ?: INITIAL_RULE_ID
                 appliedRule = checkNotNull(repository.ruleVersion(appliedId))
                 activeLeague = league
-                matchEditorSequence++
+                restoredScoreEditor = ++matchEditorSequence
                 screen = Screen.SCORES
             } else {
                 rules = repository.rules()
@@ -243,7 +244,7 @@ class ChronicleState internal constructor(
             loadingLeagues = false
         }
         if (restoredStandings) loadStandings()
-        if (screen == Screen.SCORES) loadScoreRules()
+        if (screen == Screen.SCORES && restoredScoreEditor == matchEditorSequence) loadScoreRules()
     }
 
     internal suspend fun openLeague(leagueId: String) {
