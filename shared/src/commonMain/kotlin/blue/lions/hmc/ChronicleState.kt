@@ -821,7 +821,7 @@ class ChronicleState internal constructor(
                 selectedHistoryMatch = savedMatch
                 correctionSaved = true
                 correction = null
-                refreshHistoryRuleNames(savedHistory, savedMatch)
+                refreshHistoryRuleNames(savedHistory)
             }
             CorrectionResult.RETRY -> editor.state = CorrectionState.RETRY
             CorrectionResult.UNKNOWN -> editor.state = CorrectionState.UNKNOWN
@@ -829,7 +829,7 @@ class ChronicleState internal constructor(
         }
     }
 
-    private suspend fun refreshHistoryRuleNames(savedHistory: HistoryLoad.Ready, savedMatch: HistoryMatch) {
+    private suspend fun refreshHistoryRuleNames(savedHistory: HistoryLoad.Ready) {
         val currentRules = try {
             repository.rules()
         } catch (error: Exception) {
@@ -838,7 +838,6 @@ class ChronicleState internal constructor(
         }
         if (!isShowingHistory || history !== savedHistory || correction != null) return
         val selected = selectedHistoryMatch
-        if (selected != null && selected !== savedMatch) return
 
         rules = currentRules
         val namesByVersion = currentRules.associate { it.id to it.name }

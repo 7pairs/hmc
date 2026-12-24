@@ -16,7 +16,6 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 import kotlinx.datetime.LocalDate
@@ -1134,7 +1133,7 @@ class ChronicleStateTest {
     }
 
     @Test
-    fun `saves with rule reads pending and leaves another match open after they finish`() = immediate {
+    fun `saves with rule reads pending and refreshes names without switching the open match`() = immediate {
         loadRoster()
         val match = correctionMatch()
         val other = match.copy(id = "another", playedAtMillis = match.playedAtMillis + 60_000L)
@@ -1163,8 +1162,10 @@ class ChronicleStateTest {
         repository.ruleReads[0].resume(listOf(renamed))
         saved.check()
         opening.check()
-        assertEquals(other, selected.saved)
-        assertSame(selected, state.selectedHistoryMatch)
+        assertEquals(selected.copy(saved = other.copy(rule = renamed)), state.selectedHistoryMatch)
+        val matches = assertIs<HistoryLoad.Ready>(state.history).days.flatMap { it.matches }
+        assertTrue(matches.all { it.saved.rule == renamed })
+        assertEquals(45_000, matches.single { it.id == match.id }.saved.seats.first().score)
         assertFalse(state.correctionSaved)
     }
 
