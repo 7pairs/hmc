@@ -128,7 +128,9 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
         ) {
             Text(checkNotNull(state.activeLeague).name)
             val rule = checkNotNull(state.appliedRule)
-            RuleSelector("適用ルール", rule, state.rules, state.canEdit, state::selectAppliedRule, allowOlder = true)
+            RuleSelector("適用ルール", rule, state.scoreRuleOptions, state.canEdit, state::selectAppliedRule, allowOlder = true) {
+                scope.launch { state.retryScoreRules() }
+            }
             Text("点単位で入力してください（例 35000、-1100）。")
 
             ScoreFields(state.fields, state.seats, state.players, state.canEdit, visibleConfirmation, state::select)
@@ -314,6 +316,30 @@ private fun PlayerSelector(
         if (error != null) {
             Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
+    }
+}
+
+@Composable
+internal fun RuleSelector(
+    label: String,
+    rule: MatchRule,
+    options: MatchRuleOptions,
+    canEdit: Boolean,
+    onSelect: (MatchRule) -> Unit,
+    allowOlder: Boolean = false,
+    onRetry: () -> Unit,
+) {
+    RuleSelector(
+        label, rule, (options as? MatchRuleOptions.Ready)?.rules.orEmpty(),
+        canEdit && options is MatchRuleOptions.Ready, onSelect, allowOlder,
+    )
+    when (options) {
+        MatchRuleOptions.Loading -> Text("変更先のルールを読み込み中")
+        MatchRuleOptions.Failed -> {
+            Text("変更先のルールを読み込めませんでした。", color = MaterialTheme.colorScheme.error)
+            TextButton(enabled = canEdit, onClick = onRetry) { Text("ルールを読み込み直す") }
+        }
+        is MatchRuleOptions.Ready -> Unit
     }
 }
 
@@ -525,11 +551,13 @@ private fun LeagueRuleScreen(state: ChronicleState, scope: CoroutineScope) {
         TextButton(enabled = !state.writingPlayer, onClick = { scope.launch { state.back() } }) { Text("戻る") }
         Text("既定ルールを変更", style = MaterialTheme.typography.headlineSmall)
         Text(checkNotNull(state.activeLeague).name)
-        RuleSelector("既定ルール", checkNotNull(state.leagueRuleSelection), state.rules, !state.writingPlayer, state::selectLeagueRule)
+        RuleSelector("既定ルール", checkNotNull(state.leagueRuleSelection), state.leagueRuleOptions, !state.writingPlayer, state::selectLeagueRule) {
+            scope.launch { state.retryLeagueRuleOptions() }
+        }
         if (state.leagueRuleSaveFailed) {
             Text("既定ルールを保存できませんでした。もう一度お試しください。", color = MaterialTheme.colorScheme.error)
         }
-        Button(enabled = !state.writingPlayer, onClick = { scope.launch { state.saveLeagueRule() } }) {
+        Button(enabled = state.canSaveLeagueRule, onClick = { scope.launch { state.saveLeagueRule() } }) {
             Text("変更する")
         }
     }

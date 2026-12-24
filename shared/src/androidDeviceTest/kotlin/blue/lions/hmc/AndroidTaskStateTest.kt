@@ -397,6 +397,7 @@ class AndroidTaskStateTest {
         override suspend fun leaguePlayers(leagueId: String) = players()
         override suspend fun writeLeague(id: String, name: String, create: Boolean, ruleId: String) = error("unexpected league write")
         override suspend fun rules() = listOf(currentRule(INITIAL_LEAGUE_ID), saikouisen)
+        override suspend fun ruleVersion(id: String) = rules().find { it.id == id }
         override suspend fun leaguesUsingRule(ruleId: String) = error("unexpected rule usage lookup")
         override suspend fun writeRule(id: String, versionId: String, original: MatchRule?, input: RuleInput) = error("unexpected rule write")
         override suspend fun updateLeagueRule(leagueId: String, ruleId: String): Boolean = error("unexpected rule change")

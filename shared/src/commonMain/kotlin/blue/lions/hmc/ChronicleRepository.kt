@@ -87,6 +87,7 @@ internal interface ChronicleRepository {
     suspend fun leagues(): List<LeagueSummary>
     suspend fun writeLeague(id: String, name: String, create: Boolean, ruleId: String = INITIAL_RULE_ID): NameResult
     suspend fun rules(): List<MatchRule>
+    suspend fun ruleVersion(id: String): MatchRule?
     suspend fun leaguesUsingRule(ruleId: String): List<String>
     suspend fun writeRule(id: String, versionId: String, original: MatchRule?, input: RuleInput): RuleWriteResult
     suspend fun updateLeagueRule(leagueId: String, ruleId: String): Boolean

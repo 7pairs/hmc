@@ -49,6 +49,7 @@ class SaveRecreationCheck internal constructor(private val open: () -> Chronicle
         override suspend fun writeLeague(id: String, name: String, create: Boolean, ruleId: String) =
             repository.writeLeague(id, name, create, ruleId)
         override suspend fun rules() = repository.rules()
+        override suspend fun ruleVersion(id: String) = repository.ruleVersion(id)
         override suspend fun leaguesUsingRule(ruleId: String) = repository.leaguesUsingRule(ruleId)
         override suspend fun writeRule(id: String, versionId: String, original: MatchRule?, input: RuleInput) =
             repository.writeRule(id, versionId, original, input)

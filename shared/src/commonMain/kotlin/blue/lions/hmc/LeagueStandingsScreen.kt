@@ -77,7 +77,7 @@ internal fun LeagueStandingsScreen(state: ChronicleState, scope: CoroutineScope)
                     TextButton(enabled = !state.writingPlayer, onClick = { state.openLeagueName(create = false) }) {
                         Text("リーグ名を変更")
                     }
-                    TextButton(enabled = state.defaultRule != null && !state.writingPlayer, onClick = state::openLeagueRule) {
+                    TextButton(enabled = state.defaultRule != null && !state.writingPlayer, onClick = { scope.launch { state.openLeagueRule() } }) {
                         Text("既定ルールを変更")
                     }
                 }

@@ -88,6 +88,8 @@ internal class RoomChronicleRepository(
 
     override suspend fun rules(): List<MatchRule> = dao.rules().map { it.toMatchRule() }
 
+    override suspend fun ruleVersion(id: String): MatchRule? = dao.ruleVersion(id)?.toMatchRule()
+
     override suspend fun leaguesUsingRule(ruleId: String): List<String> = dao.leaguesUsingRule(ruleId)
 
     override suspend fun writeRule(id: String, versionId: String, original: MatchRule?, input: RuleInput): RuleWriteResult {
