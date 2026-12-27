@@ -11,6 +11,20 @@ import kotlin.test.Test
 
 class AndroidChroniclePersistenceTest {
     @Test
+    fun addsWrcWhenOpeningVersionFiveWithoutANameCollision() = exercise { addsWrcWhenOpeningVersionFiveWithoutANameCollision() }
+
+    @Test
+    fun migratesVersionFiveAndReservesTheOfficialWrcName() = exercise { migratesVersionFiveAndReservesTheOfficialWrcName() }
+
+    @Test
+    fun keepsWrcAsAnOfficialCalculationWhenCopyingAndSavingUserRules() =
+        exercise { keepsWrcAsAnOfficialCalculationWhenCopyingAndSavingUserRules() }
+
+    @Test
+    fun usesRecordedRulesForWrcStandingsCorrectionsAndCsvAfterReopening() =
+        exercise { usesRecordedRulesForWrcStandingsCorrectionsAndCsvAfterReopening() }
+
+    @Test
     fun preservesLeagueHistoryAndStandingsWhenMigratingFromVersionOne() = exercise { migratesTheVersionOneRecordsWithoutChangingTheirHistory() }
 
     @Test

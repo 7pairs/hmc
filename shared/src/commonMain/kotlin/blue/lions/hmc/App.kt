@@ -383,7 +383,7 @@ internal fun RuleSelector(
                     if (details != null) {
                         RuleVersionDetails(details)
                     } else {
-                        val choices = if (allowOlder) latest + previous.filter { it.id == selected.id }
+                        val choices = if (allowOlder) rules.filter { it.id in latestIds || it.id == selected.id }
                         else rules.filter { it.preset || it.id in latestIds }
                         choices.forEach { rule ->
                             val chosen = if (rule.id == selected.id) "（選択中）" else ""

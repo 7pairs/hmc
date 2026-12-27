@@ -6,9 +6,52 @@ package blue.lions.hmc
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 
 class MatchResultsTest {
     private val mLeaguePoints = PlacementPoints(50, 10, -10, -30)
+    private val wrcPoints = PlacementPoints(15, 5, -5, -15)
+
+    @Test
+    fun `calculates the six WRC examples in input order and leaves deposits out of the results`() {
+        val wrc = assertNotNull(MatchCalculation.entries.find { it.id == "wrc-v1" })
+
+        fun assertWrc(scores: RawScores, deposits: Int, vararg players: PlayerResult) {
+            val result = assertIs<MatchResult.Success>(calculateMatchResults(scores, wrcPoints, wrc, deposits))
+            assertEquals(players.toList(), result.players)
+            assertEquals(-10L * deposits, result.players.sumOf { it.pointsInTenths })
+            assertEquals(deposits, wrc.restoreDeposits(scores))
+        }
+
+        assertWrc(RawScores(27_000, 45_100, 13_900, 34_000), 0,
+            PlayerResult(3, -80), PlayerResult(1, 301), PlayerResult(4, -311), PlayerResult(2, 90))
+        assertWrc(RawScores(27_000, 45_100, 13_000, 33_900), 1,
+            PlayerResult(3, -80), PlayerResult(1, 301), PlayerResult(4, -320), PlayerResult(2, 89))
+        assertWrc(RawScores(40_000, 25_000, 40_000, 15_000), 0,
+            PlayerResult(1, 200), PlayerResult(3, -100), PlayerResult(1, 200), PlayerResult(4, -300))
+        assertWrc(RawScores(35_000, 14_000, 35_000, 35_000), 1,
+            PlayerResult(1, 100), PlayerResult(4, -310), PlayerResult(1, 100), PlayerResult(1, 100))
+        assertWrc(RawScores(45_000, 25_000, 25_000, 25_000), 0,
+            PlayerResult(1, 300), PlayerResult(2, -100), PlayerResult(2, -100), PlayerResult(2, -100))
+        assertWrc(RawScores(29_500, 29_500, 29_500, 29_500), 2,
+            PlayerResult(1, -5), PlayerResult(1, -5), PlayerResult(1, -5), PlayerResult(1, -5))
+    }
+
+    @Test
+    fun `checks WRC deposits and rejects large ties with the same points under Saikouisen rules`() {
+        val wrc = assertNotNull(MatchCalculation.entries.find { it.id == "wrc-v1" })
+        val threeTied = RawScores(35_000, 14_000, 35_000, 35_000)
+        val fourTied = RawScores(29_500, 29_500, 29_500, 29_500)
+        assertEquals(MatchResult.Failure(MatchFailureReason.INVALID_DEPOSIT_COUNT),
+            calculateMatchResults(threeTied, wrcPoints, wrc))
+        assertEquals(MatchResult.Failure(MatchFailureReason.INVALID_SCORE_TOTAL),
+            calculateMatchResults(threeTied, wrcPoints, wrc, deposits = 0))
+        assertEquals(MatchResult.Failure(MatchFailureReason.UNSUPPORTED_TIE),
+            calculateMatchResults(threeTied, wrcPoints, MatchCalculation.SAIKOUISEN, deposits = 1))
+        assertEquals(MatchResult.Failure(MatchFailureReason.UNSUPPORTED_TIE),
+            calculateMatchResults(fourTied, wrcPoints, MatchCalculation.SAIKOUISEN, deposits = 2))
+    }
 
     @Test
     fun `excludes unallocated deposits from player results under Saikouisen rules`() {

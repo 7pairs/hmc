@@ -174,7 +174,13 @@ internal class RuleEditor(
     val leagues: List<String>,
 ) {
     var name by mutableStateOf(if (original == null && source != null) "${source.name}のコピー" else source?.name.orEmpty())
-    var method by mutableStateOf(source?.method ?: MatchCalculation.M_LEAGUE)
+    var method by mutableStateOf(
+        when (val sourceMethod = source?.method) {
+            MatchCalculation.WRC -> MatchCalculation.SAIKOUISEN
+            null -> MatchCalculation.M_LEAGUE
+            else -> sourceMethod
+        },
+    )
     var points by mutableStateOf(source?.points?.let { listOf(it.first, it.second, it.third, it.fourth).map(Int::toString) } ?: List(4) { "" })
     var label by mutableStateOf("")
     var showErrors by mutableStateOf(false)
@@ -197,6 +203,7 @@ internal val MatchCalculation.displayName: String
     get() = when (this) {
         MatchCalculation.M_LEAGUE -> "Mリーグ方式"
         MatchCalculation.SAIKOUISEN -> "最高位戦方式"
+        MatchCalculation.WRC -> "WRC方式"
     }
 
 @Composable
@@ -274,7 +281,13 @@ internal fun RuleManagementScreen(state: ChronicleState, scope: CoroutineScope) 
         AlertDialog(
             onDismissRequest = management::dismissCopy,
             title = { Text("プリセットをコピーしますか？") },
-            text = { Text("${source.name}の設定を引き継いだ新しいルールを登録できます。") },
+            text = {
+                if (source.method == MatchCalculation.WRC) {
+                    Text("順位点を引き継ぎ、計算方式は最高位戦方式になります。3人以上が同点の半荘は紙に記録してください。")
+                } else {
+                    Text("${source.name}の設定を引き継いだ新しいルールを登録できます。")
+                }
+            },
             confirmButton = { TextButton(onClick = management::copyRule) { Text("コピーして編集") } },
             dismissButton = { TextButton(onClick = management::dismissCopy) { Text("キャンセル") } },
         )
@@ -315,7 +328,7 @@ private fun RuleEditorForm(editor: RuleEditor, enabled: Boolean, onSave: () -> U
     Box {
         OutlinedButton(enabled = enabled, onClick = { methodMenu = true }) { Text(editor.method.displayName) }
         DropdownMenu(expanded = methodMenu && enabled, onDismissRequest = { methodMenu = false }) {
-            MatchCalculation.entries.forEach { method ->
+            MatchCalculation.entries.filter { it.supportsUserRules }.forEach { method ->
                 DropdownMenuItem(text = { Text(method.displayName) }, onClick = {
                     editor.method = method
                     methodMenu = false

@@ -20,9 +20,13 @@ internal enum class MatchCalculation(
     val expectedTotal: Long,
     val returnScore: Long,
     val keepsDeposits: Boolean,
+    val maxTieSize: Int = 2,
 ) {
     M_LEAGUE(M_LEAGUE_CALCULATION, 100_000, 30_000, false),
-    SAIKOUISEN(SAIKOUISEN_CALCULATION, 120_000, 30_000, true);
+    SAIKOUISEN(SAIKOUISEN_CALCULATION, 120_000, 30_000, true),
+    WRC(WRC_CALCULATION, 120_000, 30_000, true, maxTieSize = 4);
+
+    val supportsUserRules: Boolean get() = this != WRC
 
     fun restoreDeposits(scores: RawScores): Int? {
         if (!keepsDeposits) return null
@@ -71,7 +75,7 @@ internal fun calculateMatchResults(
     val playersByScore = scoresInInputOrder.withIndex()
         .sortedByDescending { it.value }
         .groupBy { it.value }
-    if (playersByScore.values.any { it.size > 2 }) {
+    if (playersByScore.values.any { it.size > calculation.maxTieSize }) {
         return MatchResult.Failure(MatchFailureReason.UNSUPPORTED_TIE)
     }
 
@@ -80,11 +84,8 @@ internal fun calculateMatchResults(
     val rankedResults = mutableListOf<IndexedValue<PlayerResult>>()
     var placeIndex = 0
     for ((score, players) in playersByScore) {
-        val placementPointsInTenths = if (players.size == 2) {
-            (pointsByPlace[placeIndex] + pointsByPlace[placeIndex + 1]) * (TENTHS_PER_POINT / 2)
-        } else {
-            pointsByPlace[placeIndex] * TENTHS_PER_POINT
-        }
+        val placementTotal = pointsByPlace.subList(placeIndex, placeIndex + players.size).sum()
+        val placementPointsInTenths = placementTotal * TENTHS_PER_POINT / players.size
         val pointsInTenths = (score - calculation.returnScore) / SCORE_POINTS_PER_TENTH + placementPointsInTenths
         val result = PlayerResult(place = placeIndex + 1, pointsInTenths = pointsInTenths)
         for (player in players) {
