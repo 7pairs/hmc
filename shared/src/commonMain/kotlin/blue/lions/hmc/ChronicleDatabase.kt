@@ -145,7 +145,14 @@ internal interface ChronicleDao {
     @Query("SELECT name FROM leagues WHERE ruleId = :ruleId ORDER BY rowid")
     suspend fun leaguesUsingRule(ruleId: String): List<String>
 
-    @Query("SELECT versions.*, rules.name, rules.preset FROM rule_versions versions JOIN rules ON rules.id = versions.ruleId ORDER BY rules.rowid, versions.number")
+    @Query("""
+        SELECT versions.*, rules.name, rules.preset FROM rule_versions versions
+        JOIN rules ON rules.id = versions.ruleId
+        ORDER BY CASE WHEN rules.preset = 1 THEN
+            CASE rules.id WHEN '$INITIAL_RULE_ID' THEN 0 WHEN '$SAIKOUISEN_RULE_ID' THEN 1
+                WHEN '$WRC_RULE_ID' THEN 2 ELSE 3 END
+            ELSE 4 END, rules.rowid, versions.number
+    """)
     suspend fun rules(): List<RuleVersionRow>
 
     @Query("SELECT versions.*, rules.name, rules.preset FROM rule_versions versions JOIN rules ON rules.id = versions.ruleId WHERE versions.id = :id")
@@ -253,7 +260,7 @@ internal interface ChronicleDao {
         PlayerEntity::class, RuleEntity::class, RuleVersionEntity::class, LeagueEntity::class,
         LeagueMemberEntity::class, MatchEntity::class, SeatEntity::class, DeletedMatchEntity::class,
     ],
-    version = 5,
+    version = 6,
 )
 @ConstructedBy(ChronicleDatabaseConstructor::class)
 internal abstract class ChronicleDatabase : RoomDatabase() {
@@ -365,10 +372,45 @@ private val addRuleVersions = object : Migration(4, 5) {
     }
 }
 
+private fun SQLiteConnection.insertWrcPreset() {
+    execSQL("INSERT INTO rules (id, name, preset) VALUES ('$WRC_RULE_ID', '$WRC_RULE_NAME', 1)")
+    execSQL(
+        "INSERT INTO rule_versions (id, ruleId, number, label, calculation, first, second, third, fourth) " +
+            "VALUES ('$WRC_RULE_ID', '$WRC_RULE_ID', 1, '2025', '$WRC_CALCULATION', 15, 5, -5, -15)",
+    )
+}
+
+private val addWrcPreset = object : Migration(5, 6) {
+    override fun migrate(connection: SQLiteConnection) {
+        val hasCollision = connection.prepare("SELECT 1 FROM rules WHERE name = ? AND preset = 0").use { statement ->
+            statement.bindText(1, WRC_RULE_NAME)
+            statement.step()
+        }
+        if (hasCollision) {
+            var name = "${WRC_RULE_NAME}（ユーザー）"
+            connection.prepare("SELECT 1 FROM rules WHERE name = ?").use { statement ->
+                var number = 2
+                statement.bindText(1, name)
+                while (statement.step()) {
+                    name = "${WRC_RULE_NAME}（ユーザー${number++}）"
+                    statement.reset()
+                    statement.bindText(1, name)
+                }
+            }
+            connection.prepare("UPDATE rules SET name = ? WHERE name = ?").use { statement ->
+                statement.bindText(1, name)
+                statement.bindText(2, WRC_RULE_NAME)
+                statement.step()
+            }
+        }
+        connection.insertWrcPreset()
+    }
+}
+
 internal fun openChronicle(builder: RoomDatabase.Builder<ChronicleDatabase>): ChronicleDatabase =
     builder
         .setDriver(BundledSQLiteDriver())
-        .addMigrations(addPlayedAt, addSaikouisenRule, addDeletedMatches, addRuleVersions)
+        .addMigrations(addPlayedAt, addSaikouisenRule, addDeletedMatches, addRuleVersions, addWrcPreset)
         .addCallback(object : RoomDatabase.Callback() {
             override fun onCreate(connection: SQLiteConnection) {
                 connection.execSQL(
@@ -380,6 +422,7 @@ internal fun openChronicle(builder: RoomDatabase.Builder<ChronicleDatabase>): Ch
                         "('$INITIAL_RULE_ID', '$INITIAL_RULE_ID', 1, '$M_LEAGUE_CALCULATION', 50, 10, -10, -30), " +
                         "('$SAIKOUISEN_RULE_ID', '$SAIKOUISEN_RULE_ID', 1, '$SAIKOUISEN_CALCULATION', 30, 10, -10, -30)",
                 )
+                connection.insertWrcPreset()
                 connection.execSQL(
                     "INSERT INTO leagues (id, name, ruleId, pinnedVersionId) " +
                         "VALUES ('$INITIAL_LEAGUE_ID', '初期リーグ', '$INITIAL_RULE_ID', '$INITIAL_RULE_ID')",

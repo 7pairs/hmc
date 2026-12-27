@@ -95,6 +95,7 @@ internal class RoomChronicleRepository(
     override suspend fun writeRule(id: String, versionId: String, original: MatchRule?, input: RuleInput): RuleWriteResult {
         val name = input.name.trim()
         if (name.isEmpty()) return RuleWriteResult.EMPTY
+        if (!input.method.supportsUserRules) return RuleWriteResult.FAILED
         return try {
             database.useWriterConnection { connection ->
                 connection.immediateTransaction {

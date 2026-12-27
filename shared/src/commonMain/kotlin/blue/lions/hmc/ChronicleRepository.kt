@@ -9,6 +9,9 @@ internal const val INITIAL_RULE_ID = "m-league-v1"
 internal const val M_LEAGUE_CALCULATION = "m-league-v1"
 internal const val SAIKOUISEN_CALCULATION = "saikouisen-v1"
 internal const val SAIKOUISEN_RULE_ID = "saikouisen-v1"
+internal const val WRC_CALCULATION = "wrc-v1"
+internal const val WRC_RULE_ID = "wrc-v1"
+internal const val WRC_RULE_NAME = "World Riichi Championship"
 
 internal data class Player(val id: String, val name: String)
 internal data class LeagueSummary(val id: String, val name: String, val memberCount: Int, val matchCount: Int)
