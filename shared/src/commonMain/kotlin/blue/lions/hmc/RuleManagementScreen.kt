@@ -177,7 +177,7 @@ internal class RuleEditor(
     var method by mutableStateOf(
         when (val sourceMethod = source?.method) {
             MatchCalculation.WRC -> MatchCalculation.SAIKOUISEN
-            null -> MatchCalculation.M_LEAGUE
+            MatchCalculation.M_LEAGUE_V2, null -> MatchCalculation.M_LEAGUE
             else -> sourceMethod
         },
     )
@@ -202,6 +202,7 @@ internal class RuleEditor(
 internal val MatchCalculation.displayName: String
     get() = when (this) {
         MatchCalculation.M_LEAGUE -> "Mリーグ方式"
+        MatchCalculation.M_LEAGUE_V2 -> "Mリーグ方式（供託をアプリで精算）"
         MatchCalculation.SAIKOUISEN -> "最高位戦方式"
         MatchCalculation.WRC -> "WRC方式"
     }
@@ -210,7 +211,11 @@ internal val MatchCalculation.displayName: String
 internal fun RuleCalculationDetails(method: MatchCalculation) {
     Text("配給原点 ${formatScore(method.expectedTotal / Seat.entries.size)}点")
     Text("返し点 ${formatScore(method.returnScore)}点")
-    Text(if (method.keepsDeposits) "残り供託 場に残った本数も入力する" else "残り供託 卓で精算したあとの素点を入力する")
+    Text(when (method) {
+        MatchCalculation.M_LEAGUE -> "残り供託 卓で精算したあとの素点を入力する"
+        MatchCalculation.M_LEAGUE_V2 -> "残り供託 入力した供託をアプリで精算する"
+        MatchCalculation.SAIKOUISEN, MatchCalculation.WRC -> "残り供託 場に残った本数も入力する"
+    })
 }
 
 @Composable
@@ -282,11 +287,14 @@ internal fun RuleManagementScreen(state: ChronicleState, scope: CoroutineScope) 
             onDismissRequest = management::dismissCopy,
             title = { Text("プリセットをコピーしますか？") },
             text = {
-                if (source.method == MatchCalculation.WRC) {
-                    Text("順位点を引き継ぎ、計算方式は最高位戦方式になります。3人以上が同点の半荘は紙に記録してください。")
-                } else {
-                    Text("${source.name}の設定を引き継いだ新しいルールを登録できます。")
-                }
+                Text(when (source.method) {
+                    MatchCalculation.WRC ->
+                        "順位点を引き継ぎ、計算方式は最高位戦方式になります。3人以上が同点の半荘は紙に記録してください。"
+                    MatchCalculation.M_LEAGUE_V2 ->
+                        "順位点を引き継ぎ、計算方式はMリーグ方式になります。" +
+                            "供託は卓で精算してから入力し、3人以上が同点の半荘は紙に記録してください。"
+                    else -> "${source.name}の設定を引き継いだ新しいルールを登録できます。"
+                })
             },
             confirmButton = { TextButton(onClick = management::copyRule) { Text("コピーして編集") } },
             dismissButton = { TextButton(onClick = management::dismissCopy) { Text("キャンセル") } },

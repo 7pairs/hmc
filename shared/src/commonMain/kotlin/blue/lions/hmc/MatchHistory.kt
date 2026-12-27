@@ -40,7 +40,7 @@ internal data class HistoryMatch(
 ) {
     val id: String get() = saved.id
     val rows: List<ScoreResultRow> = seatResults.map { (seat, result) ->
-        ScoreResultRow(seat.player.name, formatScore(seat.score.toLong()), result.place, formatPoints(result.pointsInTenths))
+        ScoreResultRow(seat.player.name, formatScore(result.score), result.place, formatPoints(result.pointsInTenths))
     }
 
     val leaders: List<String>

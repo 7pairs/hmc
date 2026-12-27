@@ -40,7 +40,10 @@ class AndroidChroniclePersistenceTest {
     fun copiesPresetOnlyWhenSavedThroughRuleManagement() = exercise { copiesPresetOnlyWhenSavedThroughRuleManagement() }
 
     @Test
-    fun aTestPresetMigrationDoesNotChangeExistingPinnedVersions() = exercise { aTestPresetMigrationDoesNotChangeExistingPinnedVersions() }
+    fun addsMLeagueVersionTwoWithoutChangingExistingPinnedVersions() = exercise { addsMLeagueVersionTwoWithoutChangingExistingPinnedVersions() }
+
+    @Test
+    fun restoresMLeagueTiesAndSettledScoresAfterReopening() = exercise { restoresMLeagueTiesAndSettledScoresAfterReopening() }
 
     @Test
     fun detectsPlayedAtConflictsAndRollsBackAFailedScoreAndDateCorrection() =

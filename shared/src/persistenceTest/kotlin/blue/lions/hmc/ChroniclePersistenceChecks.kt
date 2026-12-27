@@ -5,7 +5,6 @@
 package blue.lions.hmc
 
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.room.migration.Migration
 import androidx.room.useReaderConnection
 import androidx.room.useWriterConnection
 import androidx.sqlite.SQLiteConnection
@@ -62,7 +61,7 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
         withDatabase { _, repository ->
             val (record, standings, versions) = original
             val rules = repository.rules()
-            assertEquals(listOf(INITIAL_RULE_ID, SAIKOUISEN_RULE_ID, WRC_RULE_ID), rules.filter { it.preset }.map { it.id })
+            assertEquals(listOf(INITIAL_RULE_ID, M_LEAGUE_V2_ID, SAIKOUISEN_RULE_ID, WRC_RULE_ID), rules.filter { it.preset }.map { it.id })
             assertEquals("${WRC_RULE_NAME}（ユーザー）", rules.single { it.id == "other-user" }.name)
             val wrc = rules.single { it.id == WRC_RULE_ID }
             assertEquals(WRC_RULE_NAME, wrc.name)
@@ -199,6 +198,128 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
     private fun MatchRecord.withScores(scores: List<Int>): MatchRecord =
         copy(seats = seats.mapIndexed { index, seat -> seat.copy(score = scores[index]) })
 
+    suspend fun restoresMLeagueTiesAndSettledScoresAfterReopening() {
+        val input = listOf(10_700, 29_100, 29_100, 29_100)
+        val corrected = listOf(10_400, 29_200, 29_200, 29_200)
+        withDatabase { _, repository ->
+            listOf("A", "B", "C", "D").forEach { assertEquals(NameResult.SAVED, repository.writePlayer(null, it)) }
+            val players = repository.players()
+            val old = match("old", players).withScores(listOf(40_900, 25_000, 20_000, 14_100))
+            assertEquals(SaveResult.SAVED, repository.save(old))
+            val saves = mutableListOf<MatchRecord>()
+            val lookups = mutableListOf<MatchRecord>()
+            val interruptedRepository = object : ChronicleRepository by repository {
+                override suspend fun save(record: MatchRecord): SaveResult {
+                    saves.add(record)
+                    return if (saves.size == 1) SaveResult.UNKNOWN else repository.save(record)
+                }
+
+                override suspend fun reconcile(record: MatchRecord): SaveResult {
+                    lookups.add(record)
+                    return repository.reconcile(record)
+                }
+            }
+            val state = ChronicleState(interruptedRepository, { "three-tied" }, { 60_000L })
+            state.loadLeagues()
+            state.openLeagueName(create = true)
+            assertEquals(M_LEAGUE_V2_ID, state.leagueRuleSelection?.id)
+            state.back()
+            state.openLeague(INITIAL_LEAGUE_ID)
+            state.showScores()
+            assertEquals(M_LEAGUE_V2_ID, state.appliedRule?.id)
+            assertEquals("0", state.depositText)
+            players.forEachIndexed { index, player ->
+                state.select(index, player.id)
+                state.fields[index].setTextAndPlaceCursorAtEnd(input[index].toString())
+            }
+            state.changeDeposit("2")
+            state.confirm()
+            assertEquals(listOf("10,700", "29,900", "29,700", "29,700"), state.visibleConfirmation.rows.map { it.score })
+            val first = repository.rules().single { it.id == INITIAL_RULE_ID }
+            val second = repository.rules().single { it.id == M_LEAGUE_V2_ID }
+            state.selectAppliedRule(first)
+            state.confirm()
+            assertEquals("4人の素点の合計を100,000点にしてください。", state.visibleConfirmation.calculationError)
+            state.selectAppliedRule(second)
+            assertEquals("2", state.depositText)
+            assertFalse(state.canSave)
+            assertTrue(state.visibleConfirmation.rows.isEmpty())
+            state.confirm()
+            assertEquals(listOf(4, 1, 1, 1), state.visibleConfirmation.rows.map { it.place })
+            assertTrue(state.canSave)
+            state.save()
+            assertEquals(SaveState.UNKNOWN, state.saveState)
+            val firstRequest = saves.single()
+            assertEquals(M_LEAGUE_V2_ID, firstRequest.ruleId)
+            assertEquals(input, firstRequest.seats.map { it.score })
+            state.reconcile()
+            assertEquals(listOf(firstRequest), lookups)
+            assertEquals(SaveState.FAILED, state.saveState)
+            assertTrue(repository.history(INITIAL_LEAGUE_ID).none { it.id == firstRequest.id })
+            state.save()
+            assertEquals(listOf(firstRequest, firstRequest), saves)
+            assertEquals(firstRequest, repository.history(INITIAL_LEAGUE_ID).single { it.id == firstRequest.id }.toMatchRecord())
+
+            val four = match("four-tied", players, second.id).withScores(List(4) { 24_500 })
+                .copy(playedAtMillis = 120_000L)
+            assertEquals(SaveResult.SAVED, repository.save(four))
+        }
+        withDatabase { _, repository ->
+            val records = repository.history(INITIAL_LEAGUE_ID)
+            val day = buildMatchHistory(records, TimeZone.UTC).single()
+            val three = day.matches.single { it.id == "three-tied" }
+            val four = day.matches.single { it.id == "four-tied" }
+            assertEquals(INITIAL_RULE_ID, records.single { it.id == "old" }.rule.id)
+            assertEquals(M_LEAGUE_V2_ID, three.saved.rule.id)
+            assertEquals(input, three.saved.toMatchRecord().seats.map { it.score })
+            assertEquals(2, three.saved.remainingDeposits)
+            assertEquals(2, four.saved.remainingDeposits)
+            assertEquals(listOf("B", "C", "D"), three.leaders)
+            assertEquals(listOf("A", "B", "C", "D"), four.leaders)
+            assertEquals(List(4) { "25,000" }, four.rows.map { it.score })
+
+            val standings = calculateLeagueStandings(repository.standingsSource(INITIAL_LEAGUE_ID))
+            assertEquals(listOf(216L, 116L, -36L, -296L), standings.rows.map { it.pointsInTenths })
+            assertTrue(standings.rows.all { it.appearances == 3 })
+            val players = repository.players()
+            val csv = buildReconciliationCsv("初期リーグ", day, players)
+            assertEquals(
+                "2,00:01,東,10700,-49.3,,南,29900,16.6,,西,29700,16.4,,北,29700,16.3,",
+                csv.bytes.decodeToString().split("\r\n")[2],
+            )
+
+            val correction = MatchCorrectionState(three, players, TimeZone.UTC)
+            val rules = repository.rules()
+            correction.ruleOptions = MatchRuleOptions.Ready(rules)
+            assertEquals(input.map(Int::toString), correction.fields.map { it.text.toString() })
+            correction.confirm()
+            correction.selectRule(rules.single { it.id == INITIAL_RULE_ID })
+            assertNull(correction.depositText)
+            correction.confirm()
+            assertEquals("4人の素点の合計を100,000点にしてください。", correction.visibleConfirmation.calculationError)
+            correction.selectRule(three.saved.rule)
+            assertEquals("2", correction.depositText)
+            assertTrue(correction.visibleConfirmation.rows.isEmpty())
+            assertFalse(correction.canSave)
+            correction.confirm()
+            assertEquals(listOf(4, 1, 1, 1), correction.visibleConfirmation.rows.map { it.place })
+            correction.fields.forEachIndexed { index, field ->
+                field.setTextAndPlaceCursorAtEnd(corrected[index].toString())
+            }
+            correction.confirm()
+            assertTrue(correction.canSave)
+            assertEquals(CorrectionResult.SAVED, repository.correct(correction.request()))
+        }
+        withDatabase { _, repository ->
+            val saved = repository.history(INITIAL_LEAGUE_ID).single { it.id == "three-tied" }
+            assertEquals(M_LEAGUE_V2_ID, saved.rule.id)
+            assertEquals(2, saved.remainingDeposits)
+            assertEquals(corrected, saved.toMatchRecord().seats.map { it.score })
+            val result = buildMatchHistory(listOf(saved), TimeZone.UTC).single().matches.single()
+            assertEquals(listOf("-49.6 pt", "+16.7 pt", "+16.5 pt", "+16.4 pt"), result.rows.map { it.points })
+        }
+    }
+
     suspend fun migratesVersionFourRulesAndKeepsTheirReferences() {
         val original = withDatabase { _, repository ->
             val roster = registerPlayers(repository)
@@ -285,20 +406,20 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
         withDatabase { _, repository ->
             val state = ChronicleState(repository, { kotlin.uuid.Uuid.random().toString() }, { 1L })
             state.loadLeagues()
-            val preset = state.rules.first { it.id == INITIAL_RULE_ID }
+            val preset = state.rules.single { it.id == M_LEAGUE_V2_ID }
             state.openRuleManagement()
             val manager = state.ruleManagement
             manager.showRule(preset.ruleId)
             manager.edit(preset)
             manager.dismissCopy()
-            assertEquals(3, repository.rules().size)
+            assertEquals(4, repository.rules().size)
             manager.edit(preset)
             manager.copyRule()
             val draft = assertNotNull(manager.editor)
             assertEquals("Mリーグのコピー", draft.name)
             assertEquals(listOf("50", "10", "-10", "-30"), draft.points)
             state.back()
-            assertEquals(3, repository.rules().size)
+            assertEquals(4, repository.rules().size)
 
             manager.edit(preset)
             manager.copyRule()
@@ -309,37 +430,34 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             assertTrue(!registered.preset)
             assertEquals(1, registered.number)
             assertEquals(-40, registered.points.fourth)
+            assertEquals(MatchCalculation.M_LEAGUE, registered.method)
+            val rejectedInput = RuleInput(registered.name, preset.method, registered.points, "")
+            assertEquals(RuleWriteResult.FAILED, repository.writeRule("blocked", "blocked-v1", null, rejectedInput))
+            assertEquals(RuleWriteResult.FAILED,
+                repository.writeRule(registered.ruleId, "blocked-v2", registered, rejectedInput))
             assertEquals(preset, repository.currentRule())
             assertEquals(preset, repository.rules().single { it.id == preset.id })
         }
     }
 
-    suspend fun aTestPresetMigrationDoesNotChangeExistingPinnedVersions() {
+    suspend fun addsMLeagueVersionTwoWithoutChangingExistingPinnedVersions() {
+        val correctedScores = listOf(21_100, 49_000, -1_100, 31_000)
         val savedRule = withDatabase { _, repository ->
             val roster = registerPlayers(repository)
+            assertTrue(repository.updateLeagueRule(INITIAL_LEAGUE_ID, INITIAL_RULE_ID))
             assertEquals(SaveResult.SAVED, repository.save(match("before-preset-update", roster)))
             repository.currentRule()
         }
-        val testPresetMigration = object : Migration(5, 6) {
-            override fun migrate(connection: SQLiteConnection) {
-                connection.execSQL(
-                    "INSERT INTO rule_versions VALUES ('test-preset-revision', '$INITIAL_RULE_ID', 2, '試験改定', " +
-                        "'$M_LEAGUE_CALCULATION', 60, 10, -20, -30)",
-                )
-            }
-        }
-        // Run the future data migration on the test database only, retaining the production schema version.
-        BundledSQLiteDriver().open(path).use { connection ->
-            connection.execSQL("BEGIN")
-            testPresetMigration.migrate(connection)
-            connection.execSQL("COMMIT")
-        }
+        recreateLegacyDatabase(path, 6)
         withDatabase { _, repository ->
             assertEquals(savedRule, repository.currentRule())
             assertEquals(savedRule, repository.history(INITIAL_LEAGUE_ID).single().rule)
-            val revised = repository.rules().single { it.id == "test-preset-revision" }
+            val revised = repository.rules().single { it.id == M_LEAGUE_V2_ID }
+            assertEquals(INITIAL_RULE_ID, revised.ruleId)
+            assertEquals(2, revised.number)
+            assertEquals(savedRule.points, revised.points)
             assertEquals(RuleWriteResult.STALE, repository.writeRule(revised.ruleId, "unused", revised,
-                RuleInput("改名不可", revised.method, revised.points, "")))
+                RuleInput("改名不可", MatchCalculation.M_LEAGUE, revised.points, "")))
             val state = ChronicleState(repository, { "match" }, { 1L })
             state.loadLeagues()
             state.openLeague(INITIAL_LEAGUE_ID)
@@ -350,7 +468,29 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             state.back()
             state.showScores()
             assertEquals(revised, state.appliedRule)
-            assertEquals(savedRule, repository.history(INITIAL_LEAGUE_ID).single().rule)
+
+            val old = repository.history(INITIAL_LEAGUE_ID).single()
+            assertEquals(savedRule, old.rule)
+            val history = buildMatchHistory(listOf(old), TimeZone.UTC).single().matches.single()
+            val correction = MatchCorrectionState(history, repository.players(), TimeZone.UTC)
+            assertEquals(savedRule, correction.rule)
+            assertNull(correction.depositText)
+            correction.fields.forEachIndexed { index, field ->
+                field.setTextAndPlaceCursorAtEnd(correctedScores[index].toString())
+            }
+            correction.confirm()
+            assertTrue(correction.canSave)
+            val request = correction.request()
+            assertEquals(savedRule.id, request.ruleId)
+            assertEquals(CorrectionResult.SAVED, repository.correct(request))
+        }
+        withDatabase { _, repository ->
+            assertEquals(M_LEAGUE_V2_ID, repository.currentRule().id)
+            val corrected = repository.history(INITIAL_LEAGUE_ID).single()
+            assertEquals(savedRule, corrected.rule)
+            assertEquals(correctedScores, corrected.toMatchRecord().seats.map { it.score })
+            val result = buildMatchHistory(listOf(corrected), TimeZone.UTC).single().matches.single()
+            assertEquals(listOf("-18.9 pt", "+69.0 pt", "-61.1 pt", "+11.0 pt"), result.rows.map { it.points })
         }
     }
 
@@ -377,11 +517,11 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             }
             assertEquals(3, db.count("matches"))
             assertEquals(12, db.count("match_seats"))
-            assertEquals(listOf(INITIAL_RULE_ID, SAIKOUISEN_RULE_ID, WRC_RULE_ID), repository.rules().map { it.id })
+            assertEquals(listOf(INITIAL_RULE_ID, M_LEAGUE_V2_ID, SAIKOUISEN_RULE_ID, WRC_RULE_ID), repository.rules().map { it.id })
             assertEquals(INITIAL_RULE_ID, repository.currentRule().id)
             assertEquals(INITIAL_RULE_ID, repository.currentRule("other").id)
         }
-        checkDefaultRuleWritesAfterReopening()
+        checkDefaultRuleWritesAfterReopening(INITIAL_RULE_ID)
     }
 
     suspend fun migratesVersionTwoThenPreservesMixedRuleResults() {
@@ -394,11 +534,11 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
         }
         recreateLegacyDatabase(path, 2)
         withDatabase { _, repository ->
-            assertEquals(listOf(INITIAL_RULE_ID, SAIKOUISEN_RULE_ID, WRC_RULE_ID), repository.rules().map { it.id })
+            assertEquals(listOf(INITIAL_RULE_ID, M_LEAGUE_V2_ID, SAIKOUISEN_RULE_ID, WRC_RULE_ID), repository.rules().map { it.id })
             assertEquals(INITIAL_RULE_ID, repository.currentRule().id)
             assertEquals(SaveResult.SAVED, repository.reconcile(original))
         }
-        checkDefaultRuleWritesAfterReopening()
+        checkDefaultRuleWritesAfterReopening(INITIAL_RULE_ID)
 
         withDatabase { _, repository ->
             val scores = listOf(45_000, 34_000, 27_000, 13_000)
@@ -431,14 +571,14 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
         }
     }
 
-    private suspend fun checkDefaultRuleWritesAfterReopening() {
+    private suspend fun checkDefaultRuleWritesAfterReopening(expectedInitialVersion: String) {
         val leagueId = "created-with-saikouisen"
         val before = withDatabase { _, repository ->
             val existing = repository.leagues().map { it.id }
             val expected = existing.associateWith { id ->
                 repository.currentRule(id).id to repository.standingsSource(id)
             }
-            assertEquals(INITIAL_RULE_ID, expected.getValue(INITIAL_LEAGUE_ID).first)
+            assertEquals(expectedInitialVersion, expected.getValue(INITIAL_LEAGUE_ID).first)
             assertEquals(NameResult.SAVED, repository.writeLeague(leagueId, "Created", create = true, ruleId = SAIKOUISEN_RULE_ID))
             assertEquals(SAIKOUISEN_RULE_ID, repository.currentRule(leagueId).id)
             assertEquals(NameResult.SAVED, repository.writeLeague(leagueId, "Renamed", create = false))
@@ -497,8 +637,8 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
 
     suspend fun roundTrip() {
         val expected = withDatabase { db, repository ->
-            assertEquals(INITIAL_RULE_ID, repository.currentRule().id)
-            assertEquals(listOf(INITIAL_RULE_ID, SAIKOUISEN_RULE_ID, WRC_RULE_ID), repository.rules().map { it.id })
+            assertEquals(M_LEAGUE_V2_ID, repository.currentRule().id)
+            assertEquals(listOf(INITIAL_RULE_ID, M_LEAGUE_V2_ID, SAIKOUISEN_RULE_ID, WRC_RULE_ID), repository.rules().map { it.id })
             assertEquals(3, db.count("rules"))
             assertEquals(1, db.count("leagues"))
             db.execute("CREATE TRIGGER reject_member BEFORE INSERT ON league_members BEGIN SELECT RAISE(ABORT, 'test'); END")
@@ -557,7 +697,7 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             val recalculated = confirmValidScores(seats.map { it.score }, seats.map { it.playerId }, names, points)
             assertEquals("+80.0 pt", recalculated.rows[1].points)
         }
-        checkDefaultRuleWritesAfterReopening()
+        checkDefaultRuleWritesAfterReopening(M_LEAGUE_V2_ID)
     }
 
     suspend fun atomicityAndParallelSaves() {
@@ -865,7 +1005,7 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             assertEquals(correction.seats, saved.seats.sortedBy { it.seat }.map { SeatScore(it.seat, it.player.id, it.score) })
             assertEquals(1, saved.remainingDeposits)
             assertEquals(SaveResult.SAVED, repository.reconcile(untouched))
-            assertEquals(INITIAL_RULE_ID, repository.currentRule().id)
+            assertEquals(M_LEAGUE_V2_ID, repository.currentRule().id)
             val standings = calculateLeagueStandings(repository.standingsSource(INITIAL_LEAGUE_ID))
             val pointsByPlayer = standings.rows.associate { it.player.id to it.pointsInTenths }
             assertEquals(2, standings.matchCount)
@@ -1045,17 +1185,23 @@ internal fun recreateLegacyDatabase(path: String, version: Int) {
         1 -> "075138fd5885e6f6174f77bedec34ed6"
         2 -> "f49f7e33f81286bcbe00952a476e757a"
         4 -> "0b962ae902faf2c5a1caae3a02baa76c"
-        5 -> "c2bd468cae896489c8f52b596e174000"
+        5, 6 -> "c2bd468cae896489c8f52b596e174000"
         else -> error("Unsupported legacy schema version: $version")
     }
     BundledSQLiteDriver().open(path).use { legacy ->
         legacy.execSQL("PRAGMA foreign_keys = OFF")
         legacy.execSQL("BEGIN")
-        legacy.execSQL("DELETE FROM rule_versions WHERE ruleId = '$WRC_RULE_ID'")
-        legacy.execSQL("DELETE FROM rules WHERE id = '$WRC_RULE_ID'")
-        if (version == 5) {
+        legacy.execSQL(
+            "UPDATE leagues SET pinnedVersionId = '$INITIAL_RULE_ID' WHERE pinnedVersionId = '$M_LEAGUE_V2_ID'",
+        )
+        legacy.execSQL("DELETE FROM rule_versions WHERE id = '$M_LEAGUE_V2_ID'")
+        if (version < 6) {
+            legacy.execSQL("DELETE FROM rule_versions WHERE ruleId = '$WRC_RULE_ID'")
+            legacy.execSQL("DELETE FROM rules WHERE id = '$WRC_RULE_ID'")
+        }
+        if (version >= 5) {
             legacy.execSQL("UPDATE room_master_table SET identity_hash = '$identityHash' WHERE id = 42")
-            legacy.execSQL("PRAGMA user_version = 5")
+            legacy.execSQL("PRAGMA user_version = $version")
             legacy.execSQL("COMMIT")
             legacy.prepare("PRAGMA foreign_key_check").use { assertTrue(!it.step()) }
             return

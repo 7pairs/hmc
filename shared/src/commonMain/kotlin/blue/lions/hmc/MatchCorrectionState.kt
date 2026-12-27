@@ -40,7 +40,7 @@ internal class MatchCorrectionState(
     var rule by mutableStateOf(originalRule)
         private set
     private var depositDraft by mutableStateOf(originalDeposit.orEmpty())
-    val depositText: String? get() = depositDraft.takeIf { rule.method.keepsDeposits }
+    val depositText: String? get() = depositDraft.takeIf { rule.method.usesDeposits }
     var seats by mutableStateOf(ordered.map { it.player.id })
         private set
     var state by mutableStateOf(CorrectionState.EDITING)
@@ -67,7 +67,7 @@ internal class MatchCorrectionState(
     val dateChanged: Boolean get() = playedAtMillis != original.playedAtMillis
     val ruleChanged: Boolean get() = rule.id != originalRule.id
     private val scoreInputsChanged: Boolean
-        get() = ruleChanged || seatsChanged || (rule.method.keepsDeposits && depositDraft != originalDeposit)
+        get() = ruleChanged || seatsChanged || (rule.method.usesDeposits && depositDraft != originalDeposit)
     val hasChanges: Boolean get() = dateChanged || scoreInputsChanged
     private val editedScores: List<Boolean>
         get() = fields.mapIndexed { index, field ->
