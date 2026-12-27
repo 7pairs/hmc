@@ -260,7 +260,7 @@ internal interface ChronicleDao {
         PlayerEntity::class, RuleEntity::class, RuleVersionEntity::class, LeagueEntity::class,
         LeagueMemberEntity::class, MatchEntity::class, SeatEntity::class, DeletedMatchEntity::class,
     ],
-    version = 6,
+    version = 7,
 )
 @ConstructedBy(ChronicleDatabaseConstructor::class)
 internal abstract class ChronicleDatabase : RoomDatabase() {
@@ -407,10 +407,23 @@ private val addWrcPreset = object : Migration(5, 6) {
     }
 }
 
+private fun SQLiteConnection.insertMLeagueV2() {
+    execSQL(
+        "INSERT INTO rule_versions (id, ruleId, number, calculation, first, second, third, fourth) " +
+            "VALUES ('$M_LEAGUE_V2_ID', '$INITIAL_RULE_ID', 2, '$M_LEAGUE_V2_ID', 50, 10, -10, -30)",
+    )
+}
+
+private val addMLeagueV2 = object : Migration(6, 7) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.insertMLeagueV2()
+    }
+}
+
 internal fun openChronicle(builder: RoomDatabase.Builder<ChronicleDatabase>): ChronicleDatabase =
     builder
         .setDriver(BundledSQLiteDriver())
-        .addMigrations(addPlayedAt, addSaikouisenRule, addDeletedMatches, addRuleVersions, addWrcPreset)
+        .addMigrations(addPlayedAt, addSaikouisenRule, addDeletedMatches, addRuleVersions, addWrcPreset, addMLeagueV2)
         .addCallback(object : RoomDatabase.Callback() {
             override fun onCreate(connection: SQLiteConnection) {
                 connection.execSQL(
@@ -422,10 +435,11 @@ internal fun openChronicle(builder: RoomDatabase.Builder<ChronicleDatabase>): Ch
                         "('$INITIAL_RULE_ID', '$INITIAL_RULE_ID', 1, '$M_LEAGUE_CALCULATION', 50, 10, -10, -30), " +
                         "('$SAIKOUISEN_RULE_ID', '$SAIKOUISEN_RULE_ID', 1, '$SAIKOUISEN_CALCULATION', 30, 10, -10, -30)",
                 )
+                connection.insertMLeagueV2()
                 connection.insertWrcPreset()
                 connection.execSQL(
                     "INSERT INTO leagues (id, name, ruleId, pinnedVersionId) " +
-                        "VALUES ('$INITIAL_LEAGUE_ID', '初期リーグ', '$INITIAL_RULE_ID', '$INITIAL_RULE_ID')",
+                        "VALUES ('$INITIAL_LEAGUE_ID', '初期リーグ', '$INITIAL_RULE_ID', '$M_LEAGUE_V2_ID')",
                 )
             }
         })

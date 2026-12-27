@@ -19,17 +19,18 @@ internal enum class MatchCalculation(
     val id: String,
     val expectedTotal: Long,
     val returnScore: Long,
-    val keepsDeposits: Boolean,
+    val usesDeposits: Boolean,
     val maxTieSize: Int = 2,
 ) {
     M_LEAGUE(M_LEAGUE_CALCULATION, 100_000, 30_000, false),
+    M_LEAGUE_V2(M_LEAGUE_V2_ID, 100_000, 30_000, true, maxTieSize = 4),
     SAIKOUISEN(SAIKOUISEN_CALCULATION, 120_000, 30_000, true),
     WRC(WRC_CALCULATION, 120_000, 30_000, true, maxTieSize = 4);
 
-    val supportsUserRules: Boolean get() = this != WRC
+    val supportsUserRules: Boolean get() = this == M_LEAGUE || this == SAIKOUISEN
 
     fun restoreDeposits(scores: RawScores): Int? {
-        if (!keepsDeposits) return null
+        if (!usesDeposits) return null
         val remainder = expectedTotal - scores.inInputOrder().sum()
         check(remainder >= 0 && remainder % DEPOSIT_POINTS == 0L) { "Invalid saved score total" }
         return (remainder / DEPOSIT_POINTS).toInt()
@@ -38,7 +39,7 @@ internal enum class MatchCalculation(
 
 internal data class PlacementPoints(val first: Int, val second: Int, val third: Int, val fourth: Int)
 
-internal data class PlayerResult(val place: Int, val pointsInTenths: Long)
+internal data class PlayerResult(val place: Int, val pointsInTenths: Long, val score: Long)
 
 internal sealed interface MatchResult {
     data class Success(val players: List<PlayerResult>) : MatchResult
@@ -62,7 +63,7 @@ internal fun calculateMatchResults(
     if (scoresInInputOrder.any { it % SCORE_INCREMENT != 0L }) {
         return MatchResult.Failure(MatchFailureReason.INVALID_SCORE_INCREMENT)
     }
-    val depositPoints = if (calculation.keepsDeposits) {
+    val depositPoints = if (calculation.usesDeposits) {
         if (deposits == null || deposits < 0) return MatchResult.Failure(MatchFailureReason.INVALID_DEPOSIT_COUNT)
         deposits.toLong() * DEPOSIT_POINTS
     } else {
@@ -73,7 +74,7 @@ internal fun calculateMatchResults(
     }
 
     val playersByScore = scoresInInputOrder.withIndex()
-        .sortedByDescending { it.value }
+        .sortedByDescending { it.value } // Stable: tied players remain in East–South–West–North order.
         .groupBy { it.value }
     if (playersByScore.values.any { it.size > calculation.maxTieSize }) {
         return MatchResult.Failure(MatchFailureReason.UNSUPPORTED_TIE)
@@ -84,15 +85,31 @@ internal fun calculateMatchResults(
     val rankedResults = mutableListOf<IndexedValue<PlayerResult>>()
     var placeIndex = 0
     for ((score, players) in playersByScore) {
-        val placementTotal = pointsByPlace.subList(placeIndex, placeIndex + players.size).sum()
-        val placementPointsInTenths = placementTotal * TENTHS_PER_POINT / players.size
-        val pointsInTenths = (score - calculation.returnScore) / SCORE_POINTS_PER_TENTH + placementPointsInTenths
-        val result = PlayerResult(place = placeIndex + 1, pointsInTenths = pointsInTenths)
-        for (player in players) {
+        val placementTotal = pointsByPlace.subList(placeIndex, placeIndex + players.size).sum() * TENTHS_PER_POINT
+        val remainder = placementTotal.mod(players.size.toLong())
+        val placementShare = (placementTotal - remainder) / players.size
+        val depositShares = if (calculation == MatchCalculation.M_LEAGUE_V2 && placeIndex == 0) {
+            splitMLeagueDeposits(depositPoints, players.size)
+        } else {
+            List(players.size) { 0L }
+        }
+        players.forEachIndexed { position, player ->
+            val settledScore = score + depositShares[position]
+            val placement = placementShare + if (position < remainder) 1 else 0
+            val pointsInTenths = (settledScore - calculation.returnScore) / SCORE_POINTS_PER_TENTH + placement
+            val result = PlayerResult(place = placeIndex + 1, pointsInTenths = pointsInTenths, score = settledScore)
             rankedResults.add(IndexedValue(player.index, result))
         }
         placeIndex += players.size
     }
 
     return MatchResult.Success(rankedResults.sortedBy { it.index }.map { it.value })
+}
+
+private fun splitMLeagueDeposits(points: Long, leaders: Int): List<Long> {
+    if (leaders == 3 && points % leaders != 0L) {
+        val sticks = points / DEPOSIT_POINTS
+        return listOf(400 * sticks, 300 * sticks, 300 * sticks)
+    }
+    return List(leaders) { points / leaders }
 }

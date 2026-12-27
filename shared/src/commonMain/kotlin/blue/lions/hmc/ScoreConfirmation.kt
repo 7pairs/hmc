@@ -97,7 +97,7 @@ internal fun confirmValidScores(
         is MatchResult.Success -> ScoreConfirmation(rows = result.players.mapIndexed { index, player ->
             ScoreResultRow(
                 name = names.getValue(checkNotNull(players[index])),
-                score = formatScore(scores[index].toLong()),
+                score = formatScore(player.score),
                 place = player.place,
                 points = formatPoints(player.pointsInTenths),
             )
@@ -109,7 +109,7 @@ private fun MatchFailureReason.message(calculation: MatchCalculation): String = 
     MatchFailureReason.INVALID_SCORE_INCREMENT -> "素点は100点刻みで入力してください。"
     MatchFailureReason.INVALID_DEPOSIT_COUNT -> INVALID_DEPOSIT
     MatchFailureReason.INVALID_SCORE_TOTAL -> {
-        val input = if (calculation.keepsDeposits) "4人の素点と残り供託" else "4人の素点"
+        val input = if (calculation.usesDeposits) "4人の素点と残り供託" else "4人の素点"
         "${input}の合計を${formatScore(calculation.expectedTotal)}点にしてください。"
     }
     MatchFailureReason.UNSUPPORTED_TIE -> "3人以上が同点の半荘は紙に記録してください。"

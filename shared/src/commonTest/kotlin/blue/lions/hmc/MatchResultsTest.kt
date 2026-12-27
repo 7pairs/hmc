@@ -14,6 +14,63 @@ class MatchResultsTest {
     private val wrcPoints = PlacementPoints(15, 5, -5, -15)
 
     @Test
+    fun `settles M League deposits without changing the placement of tied players`() {
+        fun assertExample(scores: RawScores, deposits: Int, vararg expected: PlayerResult) {
+            val calculation = MatchCalculation.M_LEAGUE_V2
+            val result = assertIs<MatchResult.Success>(
+                calculateMatchResults(scores, mLeaguePoints, calculation, deposits),
+            )
+            assertEquals(expected.toList(), result.players)
+            assertEquals(0L, result.players.sumOf { it.pointsInTenths })
+            assertEquals(deposits, calculation.restoreDeposits(scores))
+        }
+
+        assertExample(RawScores(40_900, 25_000, 20_000, 14_100), 0,
+            PlayerResult(1, 609, 40_900), PlayerResult(2, 50, 25_000), PlayerResult(3, -200, 20_000), PlayerResult(4, -459, 14_100))
+        assertExample(RawScores(39_900, 25_000, 20_000, 14_100), 1,
+            PlayerResult(1, 609, 40_900), PlayerResult(2, 50, 25_000), PlayerResult(3, -200, 20_000), PlayerResult(4, -459, 14_100))
+        assertExample(RawScores(35_500, 35_500, 20_000, 9_000), 0,
+            PlayerResult(1, 355, 35_500), PlayerResult(1, 355, 35_500), PlayerResult(3, -200, 20_000), PlayerResult(4, -510, 9_000))
+        assertExample(RawScores(35_000, 35_000, 20_000, 9_000), 1,
+            PlayerResult(1, 355, 35_500), PlayerResult(1, 355, 35_500), PlayerResult(3, -200, 20_000), PlayerResult(4, -510, 9_000))
+        assertExample(RawScores(10_000, 30_000, 30_000, 30_000), 0,
+            PlayerResult(4, -500, 10_000), PlayerResult(1, 167, 30_000), PlayerResult(1, 167, 30_000), PlayerResult(1, 166, 30_000))
+        assertExample(RawScores(9_000, 30_000, 30_000, 30_000), 1,
+            PlayerResult(4, -510, 9_000), PlayerResult(1, 171, 30_400), PlayerResult(1, 170, 30_300), PlayerResult(1, 169, 30_300))
+        assertExample(RawScores(10_700, 29_100, 29_100, 29_100), 2,
+            PlayerResult(4, -493, 10_700), PlayerResult(1, 166, 29_900), PlayerResult(1, 164, 29_700), PlayerResult(1, 163, 29_700))
+        assertExample(RawScores(10_000, 29_000, 29_000, 29_000), 3,
+            PlayerResult(4, -500, 10_000), PlayerResult(1, 167, 30_000), PlayerResult(1, 167, 30_000), PlayerResult(1, 166, 30_000))
+        assertExample(RawScores(9_000, 29_000, 29_000, 29_000), 4,
+            PlayerResult(4, -510, 9_000), PlayerResult(1, 173, 30_600), PlayerResult(1, 169, 30_200), PlayerResult(1, 168, 30_200))
+        assertExample(RawScores(43_000, 19_000, 19_000, 19_000), 0,
+            PlayerResult(1, 630, 43_000), PlayerResult(2, -210, 19_000), PlayerResult(2, -210, 19_000), PlayerResult(2, -210, 19_000))
+        assertExample(RawScores(40_000, 19_000, 19_000, 19_000), 3,
+            PlayerResult(1, 630, 43_000), PlayerResult(2, -210, 19_000), PlayerResult(2, -210, 19_000), PlayerResult(2, -210, 19_000))
+        assertExample(RawScores(25_000, 25_000, 25_000, 25_000), 0,
+            PlayerResult(1, 0, 25_000), PlayerResult(1, 0, 25_000), PlayerResult(1, 0, 25_000), PlayerResult(1, 0, 25_000))
+        assertExample(RawScores(24_500, 24_500, 24_500, 24_500), 2,
+            PlayerResult(1, 0, 25_000), PlayerResult(1, 0, 25_000), PlayerResult(1, 0, 25_000), PlayerResult(1, 0, 25_000))
+        assertExample(RawScores(29_100, 10_700, 29_100, 29_100), 2,
+            PlayerResult(1, 166, 29_900), PlayerResult(4, -493, 10_700),
+            PlayerResult(1, 164, 29_700), PlayerResult(1, 163, 29_700))
+    }
+
+    @Test
+    fun `checks M League deposit inputs before calculating results`() {
+        val calculation = MatchCalculation.M_LEAGUE_V2
+        val scores = RawScores(10_700, 29_100, 29_100, 29_100)
+        assertEquals(MatchResult.Failure(MatchFailureReason.INVALID_DEPOSIT_COUNT),
+            calculateMatchResults(scores, mLeaguePoints, calculation))
+        assertEquals(MatchResult.Failure(MatchFailureReason.INVALID_DEPOSIT_COUNT),
+            calculateMatchResults(scores, mLeaguePoints, calculation, deposits = -1))
+        assertEquals(MatchResult.Failure(MatchFailureReason.INVALID_SCORE_TOTAL),
+            calculateMatchResults(scores, mLeaguePoints, calculation, deposits = 0))
+        assertEquals(MatchResult.Failure(MatchFailureReason.INVALID_SCORE_INCREMENT),
+            calculateMatchResults(scores.copy(first = 10_701), mLeaguePoints, calculation, deposits = 2))
+    }
+
+    @Test
     fun `calculates the six WRC examples in input order and leaves deposits out of the results`() {
         val wrc = assertNotNull(MatchCalculation.entries.find { it.id == "wrc-v1" })
 
@@ -25,17 +82,17 @@ class MatchResultsTest {
         }
 
         assertWrc(RawScores(27_000, 45_100, 13_900, 34_000), 0,
-            PlayerResult(3, -80), PlayerResult(1, 301), PlayerResult(4, -311), PlayerResult(2, 90))
+            PlayerResult(3, -80, 27_000), PlayerResult(1, 301, 45_100), PlayerResult(4, -311, 13_900), PlayerResult(2, 90, 34_000))
         assertWrc(RawScores(27_000, 45_100, 13_000, 33_900), 1,
-            PlayerResult(3, -80), PlayerResult(1, 301), PlayerResult(4, -320), PlayerResult(2, 89))
+            PlayerResult(3, -80, 27_000), PlayerResult(1, 301, 45_100), PlayerResult(4, -320, 13_000), PlayerResult(2, 89, 33_900))
         assertWrc(RawScores(40_000, 25_000, 40_000, 15_000), 0,
-            PlayerResult(1, 200), PlayerResult(3, -100), PlayerResult(1, 200), PlayerResult(4, -300))
+            PlayerResult(1, 200, 40_000), PlayerResult(3, -100, 25_000), PlayerResult(1, 200, 40_000), PlayerResult(4, -300, 15_000))
         assertWrc(RawScores(35_000, 14_000, 35_000, 35_000), 1,
-            PlayerResult(1, 100), PlayerResult(4, -310), PlayerResult(1, 100), PlayerResult(1, 100))
+            PlayerResult(1, 100, 35_000), PlayerResult(4, -310, 14_000), PlayerResult(1, 100, 35_000), PlayerResult(1, 100, 35_000))
         assertWrc(RawScores(45_000, 25_000, 25_000, 25_000), 0,
-            PlayerResult(1, 300), PlayerResult(2, -100), PlayerResult(2, -100), PlayerResult(2, -100))
+            PlayerResult(1, 300, 45_000), PlayerResult(2, -100, 25_000), PlayerResult(2, -100, 25_000), PlayerResult(2, -100, 25_000))
         assertWrc(RawScores(29_500, 29_500, 29_500, 29_500), 2,
-            PlayerResult(1, -5), PlayerResult(1, -5), PlayerResult(1, -5), PlayerResult(1, -5))
+            PlayerResult(1, -5, 29_500), PlayerResult(1, -5, 29_500), PlayerResult(1, -5, 29_500), PlayerResult(1, -5, 29_500))
     }
 
     @Test
@@ -62,7 +119,7 @@ class MatchResultsTest {
             deposits = 1,
         )
         assertEquals(
-            MatchResult.Success(listOf(PlayerResult(1, 450), PlayerResult(2, 140), PlayerResult(3, -130), PlayerResult(4, -470))),
+            MatchResult.Success(listOf(PlayerResult(1, 450, 45_000), PlayerResult(2, 140, 34_000), PlayerResult(3, -130, 27_000), PlayerResult(4, -470, 13_000))),
             result,
         )
     }
@@ -76,7 +133,7 @@ class MatchResultsTest {
             deposits = 1,
         )
         assertEquals(
-            MatchResult.Success(listOf(PlayerResult(1, 500), PlayerResult(2, 140), PlayerResult(3, -130), PlayerResult(4, -470))),
+            MatchResult.Success(listOf(PlayerResult(1, 500, 45_000), PlayerResult(2, 140, 34_000), PlayerResult(3, -130, 27_000), PlayerResult(4, -470, 13_000))),
             result,
         )
     }
@@ -90,7 +147,7 @@ class MatchResultsTest {
             deposits = 0,
         )
         assertEquals(
-            MatchResult.Success(listOf(PlayerResult(1, 300), PlayerResult(3, -150), PlayerResult(1, 300), PlayerResult(4, -450))),
+            MatchResult.Success(listOf(PlayerResult(1, 300, 40_000), PlayerResult(3, -150, 25_000), PlayerResult(1, 300, 40_000), PlayerResult(4, -450, 15_000))),
             result,
         )
     }
@@ -114,7 +171,7 @@ class MatchResultsTest {
     fun `returns all results in input order even with a negative score`() {
         assertResults(
             RawScores(20_100, 50_000, -1_100, 31_000),
-            listOf(PlayerResult(3, -199), PlayerResult(1, 700), PlayerResult(4, -611), PlayerResult(2, 110)),
+            listOf(PlayerResult(3, -199, 20_100), PlayerResult(1, 700, 50_000), PlayerResult(4, -611, -1_100), PlayerResult(2, 110, 31_000)),
         )
     }
 
@@ -122,7 +179,7 @@ class MatchResultsTest {
     fun `splits first and second place points between players tied for first`() {
         assertResults(
             RawScores(35_000, 20_000, 35_000, 10_000),
-            listOf(PlayerResult(1, 350), PlayerResult(3, -200), PlayerResult(1, 350), PlayerResult(4, -500)),
+            listOf(PlayerResult(1, 350, 35_000), PlayerResult(3, -200, 20_000), PlayerResult(1, 350, 35_000), PlayerResult(4, -500, 10_000)),
         )
     }
 
@@ -130,7 +187,7 @@ class MatchResultsTest {
     fun `splits second and third place points between players tied for second`() {
         assertResults(
             RawScores(40_000, 25_000, 25_000, 10_000),
-            listOf(PlayerResult(1, 600), PlayerResult(2, -50), PlayerResult(2, -50), PlayerResult(4, -500)),
+            listOf(PlayerResult(1, 600, 40_000), PlayerResult(2, -50, 25_000), PlayerResult(2, -50, 25_000), PlayerResult(4, -500, 10_000)),
         )
     }
 
@@ -138,7 +195,7 @@ class MatchResultsTest {
     fun `assigns first and third place when two pairs tie`() {
         assertResults(
             RawScores(35_000, 15_000, 35_000, 15_000),
-            listOf(PlayerResult(1, 350), PlayerResult(3, -350), PlayerResult(1, 350), PlayerResult(3, -350)),
+            listOf(PlayerResult(1, 350, 35_000), PlayerResult(3, -350, 15_000), PlayerResult(1, 350, 35_000), PlayerResult(3, -350, 15_000)),
         )
     }
 
@@ -146,7 +203,7 @@ class MatchResultsTest {
     fun `preserves the half point when tied players split an odd number of placement points`() {
         assertResults(
             RawScores(35_000, 20_000, 35_000, 10_000),
-            listOf(PlayerResult(1, 355), PlayerResult(3, -210), PlayerResult(1, 355), PlayerResult(4, -500)),
+            listOf(PlayerResult(1, 355, 35_000), PlayerResult(3, -210, 20_000), PlayerResult(1, 355, 35_000), PlayerResult(4, -500, 10_000)),
             PlacementPoints(51, 10, -11, -30),
         )
     }
@@ -156,10 +213,10 @@ class MatchResultsTest {
         assertResults(
             RawScores(35_000, 20_000, 35_000, 10_000),
             listOf(
-                PlayerResult(1, 21_474_836_515),
-                PlayerResult(3, -21_474_836_570),
-                PlayerResult(1, 21_474_836_515),
-                PlayerResult(4, -21_474_836_660),
+                PlayerResult(1, 21_474_836_515, 35_000),
+                PlayerResult(3, -21_474_836_570, 20_000),
+                PlayerResult(1, 21_474_836_515, 35_000),
+                PlayerResult(4, -21_474_836_660, 10_000),
             ),
             PlacementPoints(Int.MAX_VALUE, Int.MAX_VALUE - 1, -Int.MAX_VALUE, -(Int.MAX_VALUE - 1)),
         )

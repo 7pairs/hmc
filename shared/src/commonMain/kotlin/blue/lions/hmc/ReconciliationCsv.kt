@@ -75,7 +75,7 @@ internal fun buildReconciliationCsv(leagueName: String, day: HistoryDay, players
                 val result = resultsByPlayer[player.id]
                 if (result == null) absentPlayerColumns else listOf(
                     scoreSeatNames[result.saved.seat.ordinal],
-                    result.saved.score.toString(),
+                    result.result.score.toString(),
                     formatDecimalPoints(result.result.pointsInTenths),
                     "",
                 )

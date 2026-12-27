@@ -7,6 +7,7 @@ package blue.lions.hmc
 internal const val INITIAL_LEAGUE_ID = "initial"
 internal const val INITIAL_RULE_ID = "m-league-v1"
 internal const val M_LEAGUE_CALCULATION = "m-league-v1"
+internal const val M_LEAGUE_V2_ID = "m-league-v2"
 internal const val SAIKOUISEN_CALCULATION = "saikouisen-v1"
 internal const val SAIKOUISEN_RULE_ID = "saikouisen-v1"
 internal const val WRC_CALCULATION = "wrc-v1"
