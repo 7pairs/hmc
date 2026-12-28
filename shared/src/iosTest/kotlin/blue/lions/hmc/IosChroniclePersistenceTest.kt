@@ -19,8 +19,8 @@ class IosChroniclePersistenceTest {
     fun migratesVersionFiveAndReservesTheOfficialWrcName() = exercise { migratesVersionFiveAndReservesTheOfficialWrcName() }
 
     @Test
-    fun keepsWrcAsAnOfficialCalculationWhenCopyingAndSavingUserRules() =
-        exercise { keepsWrcAsAnOfficialCalculationWhenCopyingAndSavingUserRules() }
+    fun keepsWrcCalculationWhenCopyingAndEditingUserRules() =
+        exercise { keepsWrcCalculationWhenCopyingAndEditingUserRules() }
 
     @Test
     fun usesRecordedRulesForWrcStandingsCorrectionsAndCsvAfterReopening() =
@@ -37,6 +37,10 @@ class IosChroniclePersistenceTest {
 
     @Test
     fun userRuleEditsKeepSavedVersionsAndRejectStaleWrites() = exercise { userRuleEditsKeepSavedVersionsAndRejectStaleWrites() }
+
+    @Test
+    fun switchesBetweenOrdinaryCalculationsAndRejectsPresetOnlyEdits() =
+        exercise { switchesBetweenOrdinaryCalculationsAndRejectsPresetOnlyEdits() }
 
     @Test
     fun copiesPresetOnlyWhenSavedThroughRuleManagement() = exercise { copiesPresetOnlyWhenSavedThroughRuleManagement() }

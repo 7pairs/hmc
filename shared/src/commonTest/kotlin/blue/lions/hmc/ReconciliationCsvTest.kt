@@ -22,7 +22,7 @@ class ReconciliationCsvTest {
         Player("d", "D"), Player("e", "E"), Player("f", "F"),
     )
     private val time = Instant.parse("2027-04-18T07:00:00Z").toEpochMilliseconds()
-    private val rule = MatchRule("old", M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30), "旧ルール")
+    private val rule = MatchRule("old", tableSettledCalculation, PlacementPoints(50, 10, -10, -30), "旧ルール")
     private val league = LeagueSummary(INITIAL_LEAGUE_ID, "流王戦", 6, 2)
     private val matches = listOf(
         SavedMatch("a", time + 1000, rule, seats(listOf(0, 1, 2, 3)), playedAtMillis = time),

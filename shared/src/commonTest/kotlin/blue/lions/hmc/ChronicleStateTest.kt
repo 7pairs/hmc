@@ -56,6 +56,52 @@ class ChronicleStateTest {
     }
 
     @Test
+    fun `copy registration passes the selected preset calculation and edited points to storage`() = immediate {
+        val presets = listOf(
+            repository.mLeague.copy(id = M_LEAGUE_V2_ID, calculation = calculationFromStorage(M_LEAGUE_V2_CALCULATION), preset = true, number = 2),
+            repository.saikouisen.copy(id = WRC_RULE_ID, calculation = calculationFromStorage(WRC_CALCULATION), preset = true),
+        )
+        for (preset in presets) {
+            var written: RuleInput? = null
+            val backing = object : ChronicleRepository by repository {
+                override suspend fun writeRule(id: String, versionId: String, original: MatchRule?, input: RuleInput): RuleWriteResult {
+                    assertNull(original)
+                    written = input
+                    return RuleWriteResult.SAVED
+                }
+            }
+            val manager = RuleManagementState(backing, { "new" }) {}
+            manager.edit(preset)
+            manager.copyRule()
+            val editor = assertNotNull(manager.editor)
+            assertFalse(editor.canChangeCalculation)
+            editor.updatePoint(3, "-31")
+            manager.save()
+            val input = assertNotNull(written)
+            assertEquals(preset.calculation, input.calculation)
+            assertEquals(preset.points.copy(fourth = -31), input.points)
+            assertEquals(preset.id, input.copySourceVersionId)
+        }
+    }
+
+    @Test
+    fun `the calculation picker accepts the same options for new and existing ordinary rules`() {
+        val rule = repository.mLeague
+        val fresh = RuleEditor("new", original = null, source = null, leagues = emptyList())
+        val existing = RuleEditor(rule.id, original = rule, source = rule, leagues = emptyList())
+        for (editor in listOf(fresh, existing)) {
+            val points = editor.points
+            assertTrue(editor.canChangeCalculation)
+            assertEquals(tableSettledCalculation, editor.calculation)
+            editor.selectCalculation(tableDepositCalculation)
+            assertEquals(tableDepositCalculation, editor.calculation)
+            editor.selectCalculation(calculationFromStorage(WRC_CALCULATION))
+            assertEquals(tableDepositCalculation, editor.calculation)
+            assertEquals(points, editor.points)
+        }
+    }
+
+    @Test
     fun `a saved rule cannot be edited from stale data until the rule list is refreshed`() = immediate {
         val first = repository.mLeague
         var stored = first
@@ -1895,8 +1941,8 @@ class ChronicleStateTest {
         var correctionRequest: Continuation<CorrectionResult>? = null
         var correctionLookupRequest: Continuation<CorrectionResult>? = null
         var historyMatches = emptyList<SavedMatch>()
-        val mLeague = MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30), "Mリーグ")
-        val saikouisen = MatchRule(SAIKOUISEN_RULE_ID, SAIKOUISEN_CALCULATION, PlacementPoints(30, 10, -10, -30), "最高位戦")
+        val mLeague = MatchRule(INITIAL_RULE_ID, tableSettledCalculation, PlacementPoints(50, 10, -10, -30), "Mリーグ")
+        val saikouisen = MatchRule(SAIKOUISEN_RULE_ID, tableDepositCalculation, PlacementPoints(30, 10, -10, -30), "最高位戦")
         var rule = mLeague
         var saveResult = SaveResult.SAVED
         var lookup = SaveResult.UNKNOWN

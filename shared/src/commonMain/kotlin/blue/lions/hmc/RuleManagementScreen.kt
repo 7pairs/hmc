@@ -105,7 +105,10 @@ internal class RuleManagementState(
         editing.showErrors = true
         if (editing.name.isBlank() || points.any { it == null }) return
         val (first, second, third, fourth) = points.filterNotNull()
-        val input = RuleInput(editing.name, editing.method, PlacementPoints(first, second, third, fourth), editing.label)
+        val input = RuleInput(
+            editing.name, editing.calculation, PlacementPoints(first, second, third, fourth), editing.label,
+            editing.copySourceVersionId,
+        )
         busy = true
         try {
             editing.result = repository.writeRule(editing.id, newId(), editing.original, input)
@@ -174,13 +177,10 @@ internal class RuleEditor(
     val leagues: List<String>,
 ) {
     var name by mutableStateOf(if (original == null && source != null) "${source.name}のコピー" else source?.name.orEmpty())
-    var method by mutableStateOf(
-        when (val sourceMethod = source?.method) {
-            MatchCalculation.WRC -> MatchCalculation.SAIKOUISEN
-            MatchCalculation.M_LEAGUE_V2, null -> MatchCalculation.M_LEAGUE
-            else -> sourceMethod
-        },
-    )
+    val copySourceVersionId: String? = source?.id?.takeIf { original == null }
+    val canChangeCalculation = if (original == null) source == null else original.calculation in userCalculationOptions
+    var calculation by mutableStateOf(source?.calculation ?: tableSettledCalculation)
+        private set
     var points by mutableStateOf(source?.points?.let { listOf(it.first, it.second, it.third, it.fourth).map(Int::toString) } ?: List(4) { "" })
     var label by mutableStateOf("")
     var showErrors by mutableStateOf(false)
@@ -190,39 +190,38 @@ internal class RuleEditor(
         get() {
             val previous = original ?: return true
             val (first, second, third, fourth) = previous.points
-            return method != previous.method ||
+            return calculation != previous.calculation ||
                 points.map { it.trim().toIntOrNull() } != listOf(first, second, third, fourth)
         }
 
     fun updatePoint(index: Int, value: String) {
         points = points.toMutableList().apply { this[index] = value }
     }
+
+    fun selectCalculation(option: MatchCalculation) {
+        if (canChangeCalculation && option in userCalculationOptions) calculation = option
+    }
 }
 
-internal val MatchCalculation.displayName: String
-    get() = when (this) {
-        MatchCalculation.M_LEAGUE -> "Mリーグ方式"
-        MatchCalculation.M_LEAGUE_V2 -> "Mリーグ方式（供託をアプリで精算）"
-        MatchCalculation.SAIKOUISEN -> "最高位戦方式"
-        MatchCalculation.WRC -> "WRC方式"
-    }
+private val MatchCalculation.optionLabel: String
+    get() = "${formatScore(startingScore)}点持ち・${formatScore(returnScore)}点返し"
 
 @Composable
-internal fun RuleCalculationDetails(method: MatchCalculation) {
-    Text("配給原点 ${formatScore(method.expectedTotal / Seat.entries.size)}点")
-    Text("返し点 ${formatScore(method.returnScore)}点")
-    Text(when (method) {
-        MatchCalculation.M_LEAGUE -> "残り供託 卓で精算したあとの素点を入力する"
-        MatchCalculation.M_LEAGUE_V2 -> "残り供託 入力した供託をアプリで精算する"
-        MatchCalculation.SAIKOUISEN, MatchCalculation.WRC -> "残り供託 場に残った本数も入力する"
+internal fun RuleCalculationDetails(calculation: MatchCalculation) {
+    Text("配給原点 ${formatScore(calculation.startingScore)}点")
+    Text("返し点 ${formatScore(calculation.returnScore)}点")
+    Text(when {
+        !calculation.usesDeposits -> "残り供託 卓で精算したあとの素点を入力する"
+        calculation.settlesDeposits -> "残り供託 本数を入力し、アプリでトップに配る"
+        else -> "残り供託 本数を入力し、供託は場に残す"
     })
+    Text("同点 ${calculation.maxTieSize}人まで")
 }
 
 @Composable
 internal fun RuleVersionDetails(rule: MatchRule) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("計算方式 ${rule.method.displayName}")
-        RuleCalculationDetails(rule.method)
+        RuleCalculationDetails(rule.calculation)
         val (first, second, third, fourth) = rule.points
         listOf(first, second, third, fourth).forEachIndexed { index, points ->
             Text("${index + 1}位 $points pt")
@@ -287,14 +286,7 @@ internal fun RuleManagementScreen(state: ChronicleState, scope: CoroutineScope) 
             onDismissRequest = management::dismissCopy,
             title = { Text("プリセットをコピーしますか？") },
             text = {
-                Text(when (source.method) {
-                    MatchCalculation.WRC ->
-                        "順位点を引き継ぎ、計算方式は最高位戦方式になります。3人以上が同点の半荘は紙に記録してください。"
-                    MatchCalculation.M_LEAGUE_V2 ->
-                        "順位点を引き継ぎ、計算方式はMリーグ方式になります。" +
-                            "供託は卓で精算してから入力し、3人以上が同点の半荘は紙に記録してください。"
-                    else -> "${source.name}の設定を引き継いだ新しいルールを登録できます。"
-                })
+                Text("${source.displayName}の計算設定と順位点を引き継いだ新しいルールを登録できます。")
             },
             confirmButton = { TextButton(onClick = management::copyRule) { Text("コピーして編集") } },
             dismissButton = { TextButton(onClick = management::dismissCopy) { Text("キャンセル") } },
@@ -312,7 +304,7 @@ internal fun RuleManagementScreen(state: ChronicleState, scope: CoroutineScope) 
 
 @Composable
 private fun RuleEditorForm(editor: RuleEditor, enabled: Boolean, onSave: () -> Unit, onReload: () -> Unit) {
-    var methodMenu by remember { mutableStateOf(false) }
+    var calculationMenu by remember { mutableStateOf(false) }
     val nameError = when {
         editor.showErrors && editor.name.isBlank() -> "ルール名を入力してください。"
         editor.result == RuleWriteResult.DUPLICATE -> "このルール名はすでに使われています。"
@@ -332,19 +324,21 @@ private fun RuleEditorForm(editor: RuleEditor, enabled: Boolean, onSave: () -> U
         enabled = enabled,
         singleLine = true,
     )
-    Text("計算方式")
-    Box {
-        OutlinedButton(enabled = enabled, onClick = { methodMenu = true }) { Text(editor.method.displayName) }
-        DropdownMenu(expanded = methodMenu && enabled, onDismissRequest = { methodMenu = false }) {
-            MatchCalculation.entries.filter { it.supportsUserRules }.forEach { method ->
-                DropdownMenuItem(text = { Text(method.displayName) }, onClick = {
-                    editor.method = method
-                    methodMenu = false
-                })
+    Text("計算設定")
+    if (editor.canChangeCalculation) {
+        Box {
+            OutlinedButton(enabled = enabled, onClick = { calculationMenu = true }) { Text(editor.calculation.optionLabel) }
+            DropdownMenu(expanded = calculationMenu && enabled, onDismissRequest = { calculationMenu = false }) {
+                userCalculationOptions.forEach { option ->
+                    DropdownMenuItem(text = { Text(option.optionLabel) }, onClick = {
+                        editor.selectCalculation(option)
+                        calculationMenu = false
+                    })
+                }
             }
         }
     }
-    RuleCalculationDetails(editor.method)
+    RuleCalculationDetails(editor.calculation)
     Text("順位点（整数 pt）", style = MaterialTheme.typography.titleMedium)
     editor.points.forEachIndexed { index, text ->
         val invalid = editor.showErrors && text.trim().toIntOrNull() == null

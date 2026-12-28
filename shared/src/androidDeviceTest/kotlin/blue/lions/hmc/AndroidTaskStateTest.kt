@@ -230,10 +230,17 @@ class AndroidTaskStateTest {
         checkInterruptedTask(SaveState.WORKING, committed = false, legacyVersion = 4)
     }
 
+    @Test
+    fun aVersionSevenTaskRetainsTheSelectedRuleAndDeposits() = runBlocking {
+        checkInterruptedTask(SaveState.WORKING, committed = true, ruleOverrideId = M_LEAGUE_V2_ID)
+        checkInterruptedTask(SaveState.WORKING, committed = false, ruleOverrideId = M_LEAGUE_V2_ID)
+    }
+
     private suspend fun checkInterruptedTask(
         interrupted: SaveState,
         committed: Boolean,
         legacyVersion: Int? = null,
+        ruleOverrideId: String? = if (legacyVersion == null) SAIKOUISEN_RULE_ID else null,
     ) = coroutineScope {
         val legacy = legacyVersion != null
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -248,7 +255,7 @@ class AndroidTaskStateTest {
                 assertEquals(NameResult.SAVED, repository.writeLeague("other", "Other", create = true))
                 assertTrue(repository.addMembers("other", roster.map { it.id }.toSet()))
                 if (legacy) {
-                    val input = RuleInput("旧ルール", MatchCalculation.M_LEAGUE, PlacementPoints(60, 10, -10, -40), "")
+                    val input = RuleInput("旧ルール", tableSettledCalculation, PlacementPoints(60, 10, -10, -40), "")
                     assertEquals(RuleWriteResult.SAVED, repository.writeRule("legacy-other", "legacy-other", null, input))
                     assertTrue(repository.updateLeagueRule("other", "legacy-other"))
                 }
@@ -279,7 +286,7 @@ class AndroidTaskStateTest {
                 val original = ChronicleState(
                     interruptedRepository, { "restored-match" }, { 42L }, historyTimeZone = { TimeZone.UTC },
                 )
-                original.fillAndConfirm(overridesToSaikouisen = !legacy)
+                original.fillAndConfirm(ruleOverrideId)
                 if (legacyVersion != 1) original.specifyEpoch()
                 val operation = launch {
                     original.save()
@@ -319,8 +326,14 @@ class AndroidTaskStateTest {
                 val restored = ChronicleState(recordingRepository, { error("new ID") }, { 99L }, draft)
                 restored.loadLeagues()
                 assertEquals("other", restored.activeLeague?.id)
-                assertEquals(if (legacy) "legacy-other" else SAIKOUISEN_RULE_ID, restored.appliedRule?.id)
-                assertEquals(if (legacy) "0" else "1", restored.depositText)
+                assertEquals(request.ruleId, restored.appliedRule?.id)
+                val expectedDeposits = when (ruleOverrideId) {
+                    M_LEAGUE_V2_ID -> "2"
+                    SAIKOUISEN_RULE_ID -> "1"
+                    else -> "0"
+                }
+                assertEquals(expectedDeposits, restored.depositText)
+                assertEquals(request.seats.map { it.score.toString() }, restored.fields.map { it.text.toString() })
                 assertEquals(SaveState.UNKNOWN, restored.saveState)
                 val expectedCount = if (committed) 1 else 0
                 assertEquals(expectedCount, repository.history("other").size)
@@ -339,7 +352,9 @@ class AndroidTaskStateTest {
                 }
                 assertEquals(if (committed) emptyList() else listOf(request), saves)
                 assertEquals(listOf(request.id), repository.history("other").map { it.id })
-                assertEquals(if (legacyVersion == 1) request.savedAtMillis else 0L, repository.history("other").single().playedAtMillis)
+                val saved = repository.history("other").single()
+                val expectedPlayedAt = if (legacyVersion == 1) request.savedAtMillis else 0L
+                assertEquals(request.copy(playedAtMillis = expectedPlayedAt), saved.toMatchRecord())
                 assertEquals(SaveResult.SAVED, repository.reconcile(request))
                 assertEquals(initialHistory, repository.history(INITIAL_LEAGUE_ID))
             }
@@ -355,16 +370,21 @@ class AndroidTaskStateTest {
             database.close()
         }
 
-    private suspend fun ChronicleState.fillAndConfirm(overridesToSaikouisen: Boolean = false) {
+    private suspend fun ChronicleState.fillAndConfirm(ruleOverrideId: String? = null) {
         loadLeagues()
         openLeague("other")
         showScores()
-        val scores = if (overridesToSaikouisen) {
-            selectAppliedRule(rules.single { it.id == SAIKOUISEN_RULE_ID })
-            changeDeposit("1")
-            listOf("45000", "34000", "27000", "13000")
-        } else {
-            listOf("20100", "50000", "-1100", "31000")
+        if (ruleOverrideId != null) selectAppliedRule(rules.single { it.id == ruleOverrideId })
+        val scores = when (ruleOverrideId) {
+            M_LEAGUE_V2_ID -> {
+                changeDeposit("2")
+                listOf("10700", "29100", "29100", "29100")
+            }
+            SAIKOUISEN_RULE_ID -> {
+                changeDeposit("1")
+                listOf("45000", "34000", "27000", "13000")
+            }
+            else -> listOf("20100", "50000", "-1100", "31000")
         }
         scores.forEachIndexed { i, score ->
             select(i, players[i].id)
@@ -381,7 +401,7 @@ class AndroidTaskStateTest {
     }
 
     private class TaskRepository : ChronicleRepository {
-        val saikouisen = MatchRule(SAIKOUISEN_RULE_ID, SAIKOUISEN_CALCULATION, PlacementPoints(30, 10, -10, -30), "最高位戦")
+        val saikouisen = MatchRule(SAIKOUISEN_RULE_ID, tableDepositCalculation, PlacementPoints(30, 10, -10, -30), "最高位戦")
         val saves = mutableListOf<MatchRecord>()
         val lookups = mutableListOf<MatchRecord>()
         var saveGate: CompletableDeferred<SaveResult>? = null
@@ -404,7 +424,7 @@ class AndroidTaskStateTest {
         override suspend fun addMembers(leagueId: String, playerIds: Set<String>) = error("unexpected membership write")
         override suspend fun writePlayer(id: String?, name: String, leagueId: String) = error("unexpected write")
         override suspend fun currentRule(leagueId: String) =
-            MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30), "Mリーグ")
+            MatchRule(INITIAL_RULE_ID, tableSettledCalculation, PlacementPoints(50, 10, -10, -30), "Mリーグ")
         override suspend fun history(leagueId: String) = emptyList<SavedMatch>()
         override suspend fun standingsSource(leagueId: String) = LeagueStandingsSource(players(), emptyList())
         override suspend fun correct(correction: MatchCorrection) = error("unexpected correction")

@@ -73,7 +73,7 @@ private fun SavedMatch.seatResults(): List<HistorySeatResult> {
     val result = calculateMatchResults(
         ordered.map { it.score }.toRawScores(),
         rule.points,
-        rule.method,
+        rule.calculation,
         remainingDeposits,
     )
     check(result is MatchResult.Success)

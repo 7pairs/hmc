@@ -89,7 +89,7 @@ internal fun confirmValidScores(
     players: List<String?>,
     names: Map<String, String>,
     points: PlacementPoints,
-    calculation: MatchCalculation = MatchCalculation.M_LEAGUE,
+    calculation: MatchCalculation = tableSettledCalculation,
     deposits: Int? = null,
 ): ScoreConfirmation {
     return when (val result = calculateMatchResults(scores.toRawScores(), points, calculation, deposits)) {
