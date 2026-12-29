@@ -15,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.datetime.TimeZone
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -50,7 +51,7 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             assertEquals(SaveResult.SAVED, repository.save(record))
             val first = repository.currentRule()
             assertEquals(RuleWriteResult.SAVED, repository.writeRule(first.ruleId, "custom-v2", first,
-                RuleInput(first.name, first.method, PlacementPoints(55, 5, -10, -50), "新版")))
+                RuleInput(first.name, first.calculation, PlacementPoints(55, 5, -10, -50), "新版")))
             val versions = repository.rules().filter { it.ruleId == "custom" }
             Triple(record, calculateLeagueStandings(repository.standingsSource(INITIAL_LEAGUE_ID)), versions)
         }
@@ -78,11 +79,11 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
         withDatabase { _, repository -> assertEquals(1, repository.rules().count { it.id == WRC_RULE_ID }) }
     }
 
-    suspend fun keepsWrcAsAnOfficialCalculationWhenCopyingAndSavingUserRules() {
-        withDatabase { _, repository ->
+    suspend fun keepsWrcCalculationWhenCopyingAndEditingUserRules() {
+        val copied = withDatabase { _, repository ->
             val original = repository.rules()
             val wrc = original.single { it.id == WRC_RULE_ID }
-            val input = RuleInput("WRC方式のユーザールール", wrc.method, wrc.points, "")
+            val input = RuleInput("WRC方式のユーザールール", wrc.calculation, wrc.points, "")
             assertEquals(RuleWriteResult.FAILED, repository.writeRule("blocked", "blocked-v1", null, input))
             assertEquals(original, repository.rules())
 
@@ -95,14 +96,17 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             assertEquals(wrc, manager.copySource)
             manager.copyRule()
             val editor = assertNotNull(manager.editor)
-            assertEquals(MatchCalculation.SAIKOUISEN, editor.method)
+            assertEquals(wrc.calculation, editor.calculation)
+            assertFalse(editor.canChangeCalculation)
             assertEquals(listOf("15", "5", "-5", "-15"), editor.points)
             manager.save()
             val copied = repository.rules().single { it.name == editor.name }
             assertEquals(wrc.points, copied.points)
-            assertEquals(MatchCalculation.SAIKOUISEN, copied.method)
+            assertEquals(wrc.calculation, copied.calculation)
             val beforeEdit = repository.rules()
-            assertEquals(RuleWriteResult.FAILED, repository.writeRule(copied.ruleId, "blocked-v2", copied, input))
+            assertEquals(RuleWriteResult.FAILED, repository.writeRule(
+                copied.ruleId, "blocked-v2", copied, input.copy(calculation = tableDepositCalculation),
+            ))
             assertEquals(beforeEdit, repository.rules())
 
             val roster = registerPlayers(repository)
@@ -124,17 +128,29 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             assertFalse(state.canSave)
             assertTrue(state.visibleConfirmation.rows.isEmpty())
             state.confirm()
-            assertEquals("3人以上が同点の半荘は紙に記録してください。", state.visibleConfirmation.calculationError)
-            assertFalse(state.canSave)
-
-            state.selectAppliedRule(wrc)
-            assertFalse(state.canSave)
-            state.confirm()
             assertTrue(state.canSave)
+            assertEquals(List(4) { "-0.5 pt" }, state.visibleConfirmation.rows.map { it.points })
             state.save()
             val saved = repository.history(INITIAL_LEAGUE_ID).single()
-            assertEquals(wrc.id, saved.rule.id)
+            assertEquals(copied.id, saved.rule.id)
             assertEquals(2, saved.remainingDeposits)
+            assertTrue(repository.updateLeagueRule(INITIAL_LEAGUE_ID, copied.id))
+            val edited = input.copy(name = copied.name, points = copied.points.copy(third = -4))
+            assertEquals(RuleWriteResult.SAVED, repository.writeRule(copied.ruleId, "wrc-copy-v2", copied, edited))
+            copied
+        }
+        withDatabase { _, repository ->
+            val latest = repository.currentRule()
+            assertEquals("wrc-copy-v2", latest.id)
+            assertEquals(copied.calculation, latest.calculation)
+            assertEquals(-4, latest.points.third)
+            val saved = repository.history(INITIAL_LEAGUE_ID).single()
+            assertEquals(copied, saved.rule)
+            assertEquals(2, saved.remainingDeposits)
+            val result = assertIs<MatchResult.Success>(calculateMatchResults(
+                RawScores(30_000, 30_000, 30_000, 29_000), latest.points, latest.calculation, deposits = 1,
+            ))
+            assertEquals(listOf(54L, 53L, 53L, -160L), result.players.map { it.pointsInTenths })
         }
     }
 
@@ -354,7 +370,7 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
     suspend fun userRuleEditsKeepSavedVersionsAndRejectStaleWrites() {
         val original = withDatabase { db, repository ->
             val roster = registerPlayers(repository)
-            val input = RuleInput("流王戦", MatchCalculation.M_LEAGUE, PlacementPoints(50, 10, -10, -30), "")
+            val input = RuleInput("流王戦", tableSettledCalculation, PlacementPoints(50, 10, -10, -30), "")
             assertEquals(RuleWriteResult.DUPLICATE, repository.writeRule("r", "r1", null, input.copy(name = " Mリーグ ")))
             assertEquals(RuleWriteResult.SAVED, repository.writeRule("r", "r1", null, input))
             val first = repository.rules().single { it.id == "r1" }
@@ -393,7 +409,7 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             val correction = MatchCorrection(original, original.seats, ruleId = latest.id)
             // Model the caller losing the successful response before looking up the same request.
             assertEquals(CorrectionResult.SAVED, repository.correct(correction))
-            val rename = RuleInput("流王戦リーグ", latest.method, latest.points, "")
+            val rename = RuleInput("流王戦リーグ", latest.calculation, latest.points, "")
             assertEquals(RuleWriteResult.SAVED, repository.writeRule("r", "unused-version", latest, rename))
             assertEquals(CorrectionResult.SAVED, repository.reconcileCorrection(correction))
             val saved = repository.history(INITIAL_LEAGUE_ID).single().rule
@@ -402,8 +418,40 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
         }
     }
 
-    suspend fun copiesPresetOnlyWhenSavedThroughRuleManagement() {
+    suspend fun switchesBetweenOrdinaryCalculationsAndRejectsPresetOnlyEdits() {
+        val points = PlacementPoints(30, 10, -10, -30)
+        val input = RuleInput("ユーザールール", tableDepositCalculation, points, "")
         withDatabase { _, repository ->
+            assertEquals(RuleWriteResult.SAVED, repository.writeRule("user", "user-v1", null, input))
+            val first = assertNotNull(repository.ruleVersion("user-v1"))
+            assertEquals(tableDepositCalculation, first.calculation)
+            val wrc = assertNotNull(repository.ruleVersion(WRC_RULE_ID))
+            assertEquals(RuleWriteResult.FAILED, repository.writeRule(
+                "user", "forbidden-wrc", first, input.copy(name = "失敗", calculation = wrc.calculation),
+            ))
+            assertEquals(listOf(first), repository.rules().filter { it.ruleId == "user" })
+
+            val switched = input.copy(calculation = tableSettledCalculation)
+            assertEquals(RuleWriteResult.SAVED, repository.writeRule("user", "user-v2", first, switched))
+            val second = assertNotNull(repository.ruleVersion("user-v2"))
+            assertEquals(tableSettledCalculation, second.calculation)
+            val mLeague = assertNotNull(repository.ruleVersion(M_LEAGUE_V2_ID))
+            assertEquals(RuleWriteResult.FAILED, repository.writeRule(
+                "user", "forbidden-m-league", second, switched.copy(name = "失敗", calculation = mLeague.calculation),
+            ))
+            assertEquals(listOf(first, second), repository.rules().filter { it.ruleId == "user" })
+            assertEquals(RuleWriteResult.SAVED, repository.writeRule("user", "user-v3", second, input))
+        }
+        withDatabase { _, repository ->
+            val versions = repository.rules().filter { it.ruleId == "user" }
+            assertEquals(listOf("user-v1", "user-v2", "user-v3"), versions.map { it.id })
+            assertEquals(listOf(tableDepositCalculation, tableSettledCalculation, tableDepositCalculation), versions.map { it.calculation })
+            assertTrue(versions.all { it.points == points && it.name == input.name })
+        }
+    }
+
+    suspend fun copiesPresetOnlyWhenSavedThroughRuleManagement() {
+        val (original, preset) = withDatabase { _, repository ->
             val state = ChronicleState(repository, { kotlin.uuid.Uuid.random().toString() }, { 1L })
             state.loadLeagues()
             val preset = state.rules.single { it.id == M_LEAGUE_V2_ID }
@@ -430,13 +478,34 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             assertTrue(!registered.preset)
             assertEquals(1, registered.number)
             assertEquals(-40, registered.points.fourth)
-            assertEquals(MatchCalculation.M_LEAGUE, registered.method)
-            val rejectedInput = RuleInput(registered.name, preset.method, registered.points, "")
+            assertEquals(preset.calculation, registered.calculation)
+            val rejectedInput = RuleInput(registered.name, preset.calculation, registered.points, "")
             assertEquals(RuleWriteResult.FAILED, repository.writeRule("blocked", "blocked-v1", null, rejectedInput))
-            assertEquals(RuleWriteResult.FAILED,
-                repository.writeRule(registered.ruleId, "blocked-v2", registered, rejectedInput))
+            for (sourceId in listOf("missing", registered.id)) {
+                assertEquals(RuleWriteResult.FAILED, repository.writeRule(
+                    "blocked", "blocked-v1", null, rejectedInput.copy(copySourceVersionId = sourceId),
+                ))
+            }
+            assertEquals(RuleWriteResult.FAILED, repository.writeRule(
+                registered.ruleId, "blocked-v2", registered, rejectedInput.copy(calculation = tableSettledCalculation),
+            ))
+            val edited = rejectedInput.copy(points = registered.points.copy(fourth = -41))
+            assertEquals(RuleWriteResult.SAVED, repository.writeRule(registered.ruleId, "m-copy-v2", registered, edited))
             assertEquals(preset, repository.currentRule())
-            assertEquals(preset, repository.rules().single { it.id == preset.id })
+            registered to preset
+        }
+        withDatabase { _, repository ->
+            val latest = assertNotNull(repository.ruleVersion("m-copy-v2"))
+            assertEquals(original, repository.ruleVersion(original.id))
+            assertEquals(preset, repository.ruleVersion(preset.id))
+            assertEquals(preset.calculation, latest.calculation)
+            assertEquals(-41, latest.points.fourth)
+            val scores = RawScores(10_700, 29_100, 29_100, 29_100)
+            assertEquals(2, latest.calculation.restoreDeposits(scores))
+            val result = assertIs<MatchResult.Success>(calculateMatchResults(scores, latest.points, latest.calculation, 2))
+            assertEquals(listOf(10_700L, 29_900L, 29_700L, 29_700L), result.players.map { it.score })
+            assertEquals(listOf(4, 1, 1, 1), result.players.map { it.place })
+            assertEquals(listOf(-603L, 166L, 164L, 163L), result.players.map { it.pointsInTenths })
         }
     }
 
@@ -457,7 +526,7 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             assertEquals(2, revised.number)
             assertEquals(savedRule.points, revised.points)
             assertEquals(RuleWriteResult.STALE, repository.writeRule(revised.ruleId, "unused", revised,
-                RuleInput("改名不可", MatchCalculation.M_LEAGUE, revised.points, "")))
+                RuleInput("改名不可", tableSettledCalculation, revised.points, "")))
             val state = ChronicleState(repository, { "match" }, { 1L })
             state.loadLeagues()
             state.openLeague(INITIAL_LEAGUE_ID)
@@ -785,7 +854,7 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
                 val saved = loaded.getValue(match.id)
                 assertEquals(match.savedAtMillis, saved.savedAtMillis)
                 assertEquals(
-                    MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30), "Mリーグ", preset = true),
+                    MatchRule(INITIAL_RULE_ID, tableSettledCalculation, PlacementPoints(50, 10, -10, -30), "Mリーグ", preset = true),
                     saved.rule,
                 )
                 assertEquals(
@@ -1140,7 +1209,7 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
         name: String,
         points: PlacementPoints = PlacementPoints(60, 0, -10, -30),
     ) {
-        assertEquals(RuleWriteResult.SAVED, writeRule(id, id, null, RuleInput(name, MatchCalculation.M_LEAGUE, points, "")))
+        assertEquals(RuleWriteResult.SAVED, writeRule(id, id, null, RuleInput(name, tableSettledCalculation, points, "")))
     }
 
     private suspend fun registerPlayers(repository: ChronicleRepository): List<Player> {

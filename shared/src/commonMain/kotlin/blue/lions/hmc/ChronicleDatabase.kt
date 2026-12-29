@@ -410,7 +410,7 @@ private val addWrcPreset = object : Migration(5, 6) {
 private fun SQLiteConnection.insertMLeagueV2() {
     execSQL(
         "INSERT INTO rule_versions (id, ruleId, number, calculation, first, second, third, fourth) " +
-            "VALUES ('$M_LEAGUE_V2_ID', '$INITIAL_RULE_ID', 2, '$M_LEAGUE_V2_ID', 50, 10, -10, -30)",
+            "VALUES ('$M_LEAGUE_V2_ID', '$INITIAL_RULE_ID', 2, '$M_LEAGUE_V2_CALCULATION', 50, 10, -10, -30)",
     )
 }
 

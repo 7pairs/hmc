@@ -95,23 +95,46 @@ internal class RoomChronicleRepository(
     override suspend fun writeRule(id: String, versionId: String, original: MatchRule?, input: RuleInput): RuleWriteResult {
         val name = input.name.trim()
         if (name.isEmpty()) return RuleWriteResult.EMPTY
-        if (!input.method.supportsUserRules) return RuleWriteResult.FAILED
         return try {
             database.useWriterConnection { connection ->
                 connection.immediateTransaction {
                     val latest = dao.latestRuleVersion(id)?.toMatchRule()
                     if (latest != original || latest?.preset == true) return@immediateTransaction RuleWriteResult.STALE
+                    val sourceId = input.copySourceVersionId
+                    val calculation = if (sourceId != null) {
+                        if (latest != null) return@immediateTransaction RuleWriteResult.FAILED
+                        dao.ruleVersion(sourceId)?.takeIf { it.preset }?.toMatchRule()?.calculation
+                            ?: return@immediateTransaction RuleWriteResult.FAILED
+                    } else {
+                        val previous = latest?.calculation
+                        val allowed = if (previous == null || previous in userCalculationOptions) {
+                            input.calculation in userCalculationOptions
+                        } else {
+                            input.calculation == previous
+                        }
+                        if (!allowed) return@immediateTransaction RuleWriteResult.FAILED
+                        input.calculation
+                    }
                     if (dao.ruleIdByName(name)?.let { it != id } == true) return@immediateTransaction RuleWriteResult.DUPLICATE
                     if (latest == null) {
                         dao.insertRule(RuleEntity(id, name, preset = false))
                     } else if (name != latest.name) {
                         dao.renameRule(id, name)
                     }
-                    if (latest == null || latest.method != input.method || latest.points != input.points) {
+                    if (latest == null || latest.calculation != calculation || latest.points != input.points) {
                         val (first, second, third, fourth) = input.points
                         dao.insertRuleVersion(
-                            RuleVersionEntity(versionId, id, (latest?.number ?: 0) + 1, input.label.trim().ifEmpty { null },
-                                input.method.id, first, second, third, fourth),
+                            RuleVersionEntity(
+                                id = versionId,
+                                ruleId = id,
+                                number = (latest?.number ?: 0) + 1,
+                                label = input.label.trim().ifEmpty { null },
+                                calculation = storedCalculations.entries.single { it.value == calculation }.key,
+                                first = first,
+                                second = second,
+                                third = third,
+                                fourth = fourth,
+                            ),
                         )
                     }
                     RuleWriteResult.SAVED
@@ -293,6 +316,18 @@ internal class RoomChronicleRepository(
     private fun MatchRecord.seatEntities() = seats.map { SeatEntity(id, it.seat.name, it.playerId, it.score) }
 
     private fun RuleVersionRow.toMatchRule() = with(version) {
-        MatchRule(id, calculation, PlacementPoints(first, second, third, fourth), name, ruleId, preset, number, label)
+        MatchRule(
+            id, calculationFromStorage(calculation), PlacementPoints(first, second, third, fourth), name,
+            ruleId, preset, number, label,
+        )
     }
 }
+
+private val storedCalculations = mapOf(
+    M_LEAGUE_CALCULATION to tableSettledCalculation,
+    M_LEAGUE_V2_CALCULATION to tableSettledCalculation.copy(usesDeposits = true, maxTieSize = 4),
+    SAIKOUISEN_CALCULATION to tableDepositCalculation,
+    WRC_CALCULATION to tableDepositCalculation.copy(maxTieSize = 4),
+)
+
+internal fun calculationFromStorage(id: String): MatchCalculation = storedCalculations.getValue(id)

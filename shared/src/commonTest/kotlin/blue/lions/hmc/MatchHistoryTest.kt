@@ -12,7 +12,27 @@ import kotlinx.datetime.TimeZone
 
 class MatchHistoryTest {
     private val tokyo = TimeZone.of("Asia/Tokyo")
-    private val standardRule = MatchRule(INITIAL_RULE_ID, M_LEAGUE_CALCULATION, PlacementPoints(50, 10, -10, -30), "Mリーグ")
+    private val standardRule = MatchRule(INITIAL_RULE_ID, tableSettledCalculation, PlacementPoints(50, 10, -10, -30), "Mリーグ")
+
+    @Test
+    fun `history restores deposits only for the saved setting that accepts them`() {
+        val first = saved("first", "2026-11-28T14:59:00Z")
+        val calculation = calculationFromStorage(M_LEAGUE_V2_CALCULATION)
+        val copy = standardRule.copy(id = "copy", calculation = calculation)
+        val noDeposits = first.copy(id = "zero", rule = copy)
+        val input = listOf(10_700, 29_100, 29_100, 29_100)
+        val deposits = first.copy(
+            id = "with-deposits", rule = copy,
+            seats = first.seats.mapIndexed { index, seat -> seat.copy(score = input[index]) },
+        )
+        val details = buildMatchHistory(listOf(first, noDeposits, deposits), tokyo).single().matches.associateBy { it.id }
+        assertEquals(null, details.getValue(first.id).saved.remainingDeposits)
+        assertEquals(0, details.getValue(noDeposits.id).saved.remainingDeposits)
+        assertEquals(2, details.getValue(deposits.id).saved.remainingDeposits)
+        val settled = details.getValue(deposits.id).rows
+        assertEquals(listOf("10,700", "29,900", "29,700", "29,700"), settled.map { it.score })
+        assertEquals(listOf(4, 1, 1, 1), settled.map { it.place })
+    }
 
     @Test
     fun `groups matches by local date and numbers them from the oldest match each day`() {

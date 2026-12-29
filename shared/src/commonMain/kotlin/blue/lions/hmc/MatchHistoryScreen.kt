@@ -418,7 +418,7 @@ private fun HistoryCorrection(
                 deposit, editor.canEdit, confirmation.depositError, editor::changeDeposit,
                 hint = "残っていない場合は0を入力してください。".takeIf { deposit.isEmpty() },
             )
-            if (editor.rule.method == MatchCalculation.M_LEAGUE_V2) Text(M_LEAGUE_DEPOSIT_HINT)
+            if (editor.rule.calculation.showsDepositSettlementHint) Text(DEPOSIT_SETTLEMENT_HINT)
         }
         Button(enabled = editor.canEdit, onClick = {
             focusManager.clearFocus()

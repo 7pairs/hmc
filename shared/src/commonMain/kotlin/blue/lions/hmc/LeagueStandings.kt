@@ -31,7 +31,7 @@ internal fun calculateLeagueStandings(source: LeagueStandingsSource): LeagueStan
         val bySeat = match.seats.associateBy { it.seat }
         val seats = Seat.entries.map { bySeat.getValue(it) }
         val scores = RawScores(seats[0].score, seats[1].score, seats[2].score, seats[3].score)
-        val result = calculateMatchResults(scores, match.rule.points, match.rule.method, match.remainingDeposits)
+        val result = calculateMatchResults(scores, match.rule.points, match.rule.calculation, match.remainingDeposits)
         check(result is MatchResult.Success) { "Cannot calculate saved match ${match.id}" }
         seats.forEachIndexed { index, seat ->
             val total = totalsById.getValue(seat.player.id)

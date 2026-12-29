@@ -7,16 +7,27 @@ package blue.lions.hmc
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
-import kotlin.test.assertNotNull
 
 class MatchResultsTest {
     private val mLeaguePoints = PlacementPoints(50, 10, -10, -30)
     private val wrcPoints = PlacementPoints(15, 5, -5, -15)
 
     @Test
+    fun `splits edited placement points by seat without breaking a tie`() {
+        val scores = RawScores(30_000, 30_000, 30_000, 29_000)
+        val calculation = calculationFromStorage(WRC_CALCULATION)
+        val edited = wrcPoints.copy(third = -4)
+        val result = assertIs<MatchResult.Success>(calculateMatchResults(scores, edited, calculation, deposits = 1))
+        assertEquals(listOf(
+            PlayerResult(1, 54, 30_000), PlayerResult(1, 53, 30_000),
+            PlayerResult(1, 53, 30_000), PlayerResult(4, -160, 29_000),
+        ), result.players)
+    }
+
+    @Test
     fun `settles M League deposits without changing the placement of tied players`() {
         fun assertExample(scores: RawScores, deposits: Int, vararg expected: PlayerResult) {
-            val calculation = MatchCalculation.M_LEAGUE_V2
+            val calculation = calculationFromStorage(M_LEAGUE_V2_CALCULATION)
             val result = assertIs<MatchResult.Success>(
                 calculateMatchResults(scores, mLeaguePoints, calculation, deposits),
             )
@@ -58,7 +69,7 @@ class MatchResultsTest {
 
     @Test
     fun `checks M League deposit inputs before calculating results`() {
-        val calculation = MatchCalculation.M_LEAGUE_V2
+        val calculation = calculationFromStorage(M_LEAGUE_V2_CALCULATION)
         val scores = RawScores(10_700, 29_100, 29_100, 29_100)
         assertEquals(MatchResult.Failure(MatchFailureReason.INVALID_DEPOSIT_COUNT),
             calculateMatchResults(scores, mLeaguePoints, calculation))
@@ -72,7 +83,7 @@ class MatchResultsTest {
 
     @Test
     fun `calculates the six WRC examples in input order and leaves deposits out of the results`() {
-        val wrc = assertNotNull(MatchCalculation.entries.find { it.id == "wrc-v1" })
+        val wrc = calculationFromStorage(WRC_CALCULATION)
 
         fun assertWrc(scores: RawScores, deposits: Int, vararg players: PlayerResult) {
             val result = assertIs<MatchResult.Success>(calculateMatchResults(scores, wrcPoints, wrc, deposits))
@@ -97,7 +108,7 @@ class MatchResultsTest {
 
     @Test
     fun `checks WRC deposits and rejects large ties with the same points under Saikouisen rules`() {
-        val wrc = assertNotNull(MatchCalculation.entries.find { it.id == "wrc-v1" })
+        val wrc = calculationFromStorage(WRC_CALCULATION)
         val threeTied = RawScores(35_000, 14_000, 35_000, 35_000)
         val fourTied = RawScores(29_500, 29_500, 29_500, 29_500)
         assertEquals(MatchResult.Failure(MatchFailureReason.INVALID_DEPOSIT_COUNT),
@@ -105,9 +116,9 @@ class MatchResultsTest {
         assertEquals(MatchResult.Failure(MatchFailureReason.INVALID_SCORE_TOTAL),
             calculateMatchResults(threeTied, wrcPoints, wrc, deposits = 0))
         assertEquals(MatchResult.Failure(MatchFailureReason.UNSUPPORTED_TIE),
-            calculateMatchResults(threeTied, wrcPoints, MatchCalculation.SAIKOUISEN, deposits = 1))
+            calculateMatchResults(threeTied, wrcPoints, tableDepositCalculation, deposits = 1))
         assertEquals(MatchResult.Failure(MatchFailureReason.UNSUPPORTED_TIE),
-            calculateMatchResults(fourTied, wrcPoints, MatchCalculation.SAIKOUISEN, deposits = 2))
+            calculateMatchResults(fourTied, wrcPoints, tableDepositCalculation, deposits = 2))
     }
 
     @Test
@@ -115,7 +126,7 @@ class MatchResultsTest {
         val result = calculateMatchResults(
             RawScores(45_000, 34_000, 27_000, 13_000),
             PlacementPoints(30, 10, -10, -30),
-            MatchCalculation.SAIKOUISEN,
+            tableDepositCalculation,
             deposits = 1,
         )
         assertEquals(
@@ -129,7 +140,7 @@ class MatchResultsTest {
         val result = calculateMatchResults(
             RawScores(45_000, 34_000, 27_000, 13_000),
             PlacementPoints(35, 10, -10, -30),
-            MatchCalculation.SAIKOUISEN,
+            tableDepositCalculation,
             deposits = 1,
         )
         assertEquals(
@@ -143,7 +154,7 @@ class MatchResultsTest {
         val result = calculateMatchResults(
             RawScores(40_000, 25_000, 40_000, 15_000),
             PlacementPoints(30, 10, -10, -30),
-            MatchCalculation.SAIKOUISEN,
+            tableDepositCalculation,
             deposits = 0,
         )
         assertEquals(
@@ -156,7 +167,7 @@ class MatchResultsTest {
     fun `checks score increments then deposits then the total and finally ties under Saikouisen rules`() {
         val points = PlacementPoints(30, 10, -10, -30)
         fun assertReason(reason: MatchFailureReason, scores: RawScores, deposits: Int?) {
-            assertEquals(MatchResult.Failure(reason), calculateMatchResults(scores, points, MatchCalculation.SAIKOUISEN, deposits))
+            assertEquals(MatchResult.Failure(reason), calculateMatchResults(scores, points, tableDepositCalculation, deposits))
         }
 
         val tied = RawScores(30_000, 30_000, 30_000, 29_000)

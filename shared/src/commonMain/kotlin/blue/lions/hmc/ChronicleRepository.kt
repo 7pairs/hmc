@@ -8,6 +8,7 @@ internal const val INITIAL_LEAGUE_ID = "initial"
 internal const val INITIAL_RULE_ID = "m-league-v1"
 internal const val M_LEAGUE_CALCULATION = "m-league-v1"
 internal const val M_LEAGUE_V2_ID = "m-league-v2"
+internal const val M_LEAGUE_V2_CALCULATION = "m-league-v2"
 internal const val SAIKOUISEN_CALCULATION = "saikouisen-v1"
 internal const val SAIKOUISEN_RULE_ID = "saikouisen-v1"
 internal const val WRC_CALCULATION = "wrc-v1"
@@ -18,7 +19,7 @@ internal data class Player(val id: String, val name: String)
 internal data class LeagueSummary(val id: String, val name: String, val memberCount: Int, val matchCount: Int)
 internal data class MatchRule(
     val id: String,
-    val calculation: String,
+    val calculation: MatchCalculation,
     val points: PlacementPoints,
     val name: String,
     val ruleId: String = id,
@@ -26,7 +27,6 @@ internal data class MatchRule(
     val number: Int = 1,
     val label: String? = null,
 ) {
-    val method: MatchCalculation get() = MatchCalculation.entries.first { it.id == calculation }
     val versionName: String get() = label?.let { "第${number}版・$it" } ?: "第${number}版"
     val displayName: String get() = "$name（$versionName）"
 }
@@ -36,9 +36,10 @@ internal fun List<MatchRule>.latestRules(): List<MatchRule> =
 
 internal data class RuleInput(
     val name: String,
-    val method: MatchCalculation,
+    val calculation: MatchCalculation,
     val points: PlacementPoints,
     val label: String,
+    val copySourceVersionId: String? = null,
 )
 
 internal enum class RuleWriteResult { SAVED, EMPTY, DUPLICATE, STALE, FAILED }
@@ -62,7 +63,7 @@ internal data class SavedMatch(
     val leagueId: String = INITIAL_LEAGUE_ID,
     val playedAtMillis: Long = savedAtMillis,
 ) {
-    val remainingDeposits: Int? get() = rule.method.restoreDeposits(seats.map { it.score }.toRawScores())
+    val remainingDeposits: Int? get() = rule.calculation.restoreDeposits(seats.map { it.score }.toRawScores())
 }
 internal data class LeagueStandingsSource(val members: List<Player>, val matches: List<SavedMatch>)
 

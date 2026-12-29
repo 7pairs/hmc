@@ -983,7 +983,7 @@ class ChronicleState internal constructor(
     }
 
     internal fun changeDeposit(text: String) {
-        if (screen != Screen.SCORES || !canEdit || appliedRule?.method?.usesDeposits != true ||
+        if (screen != Screen.SCORES || !canEdit || appliedRule?.calculation?.usesDeposits != true ||
             text == depositText || !isDepositInput(text)
         ) return
         depositText = text
@@ -996,7 +996,7 @@ class ChronicleState internal constructor(
         val scores = fields.map { it.text.toString() }
         val names = players.associate { it.id to it.name }
         val rule = checkNotNull(appliedRule)
-        val deposit = depositText.takeIf { rule.method.usesDeposits }
+        val deposit = depositText.takeIf { rule.calculation.usesDeposits }
         confirmedRuleId = null
         confirmedSeats = emptyList()
         confirmedTexts = scores
@@ -1009,7 +1009,7 @@ class ChronicleState internal constructor(
         }
 
         val parsedScores = scores.map(String::toInt)
-        val result = confirmValidScores(parsedScores, seats, names, rule.points, rule.method, deposit?.toInt())
+        val result = confirmValidScores(parsedScores, seats, names, rule.points, rule.calculation, deposit?.toInt())
         confirmation = result
         if (result.rows.isNotEmpty()) {
             confirmedRuleId = rule.id

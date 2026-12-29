@@ -15,19 +15,18 @@ internal data class RawScores(val first: Int, val second: Int, val third: Int, v
 
 internal fun List<Int>.toRawScores() = RawScores(this[0], this[1], this[2], this[3])
 
-internal enum class MatchCalculation(
-    val id: String,
-    val expectedTotal: Long,
+internal enum class DepositSettlement { AWARD_TO_LEADERS, LEAVE_ON_TABLE }
+
+internal data class MatchCalculation(
+    val startingScore: Long,
     val returnScore: Long,
     val usesDeposits: Boolean,
+    val depositSettlement: DepositSettlement,
     val maxTieSize: Int = 2,
 ) {
-    M_LEAGUE(M_LEAGUE_CALCULATION, 100_000, 30_000, false),
-    M_LEAGUE_V2(M_LEAGUE_V2_ID, 100_000, 30_000, true, maxTieSize = 4),
-    SAIKOUISEN(SAIKOUISEN_CALCULATION, 120_000, 30_000, true),
-    WRC(WRC_CALCULATION, 120_000, 30_000, true, maxTieSize = 4);
-
-    val supportsUserRules: Boolean get() = this == M_LEAGUE || this == SAIKOUISEN
+    val expectedTotal: Long get() = startingScore * Seat.entries.size
+    val settlesDeposits: Boolean get() = usesDeposits && depositSettlement == DepositSettlement.AWARD_TO_LEADERS
+    val showsDepositSettlementHint: Boolean get() = settlesDeposits && maxTieSize >= 3
 
     fun restoreDeposits(scores: RawScores): Int? {
         if (!usesDeposits) return null
@@ -36,6 +35,10 @@ internal enum class MatchCalculation(
         return (remainder / DEPOSIT_POINTS).toInt()
     }
 }
+
+internal val tableSettledCalculation = MatchCalculation(25_000, 30_000, false, DepositSettlement.AWARD_TO_LEADERS)
+internal val tableDepositCalculation = MatchCalculation(30_000, 30_000, true, DepositSettlement.LEAVE_ON_TABLE)
+internal val userCalculationOptions = listOf(tableSettledCalculation, tableDepositCalculation)
 
 internal data class PlacementPoints(val first: Int, val second: Int, val third: Int, val fourth: Int)
 
@@ -56,7 +59,7 @@ internal enum class MatchFailureReason {
 internal fun calculateMatchResults(
     scores: RawScores,
     placementPoints: PlacementPoints,
-    calculation: MatchCalculation = MatchCalculation.M_LEAGUE,
+    calculation: MatchCalculation = tableSettledCalculation,
     deposits: Int? = null,
 ): MatchResult {
     val scoresInInputOrder = scores.inInputOrder()
@@ -88,8 +91,8 @@ internal fun calculateMatchResults(
         val placementTotal = pointsByPlace.subList(placeIndex, placeIndex + players.size).sum() * TENTHS_PER_POINT
         val remainder = placementTotal.mod(players.size.toLong())
         val placementShare = (placementTotal - remainder) / players.size
-        val depositShares = if (calculation == MatchCalculation.M_LEAGUE_V2 && placeIndex == 0) {
-            splitMLeagueDeposits(depositPoints, players.size)
+        val depositShares = if (calculation.settlesDeposits && placeIndex == 0) {
+            splitLeaderDeposits(depositPoints, players.size)
         } else {
             List(players.size) { 0L }
         }
@@ -106,7 +109,7 @@ internal fun calculateMatchResults(
     return MatchResult.Success(rankedResults.sortedBy { it.index }.map { it.value })
 }
 
-private fun splitMLeagueDeposits(points: Long, leaders: Int): List<Long> {
+private fun splitLeaderDeposits(points: Long, leaders: Int): List<Long> {
     if (leaders == 3 && points % leaders != 0L) {
         val sticks = points / DEPOSIT_POINTS
         return listOf(400 * sticks, 300 * sticks, 300 * sticks)

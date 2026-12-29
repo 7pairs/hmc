@@ -134,9 +134,9 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
             Text("点単位で入力してください（例 35000、-1100）。")
 
             ScoreFields(state.fields, state.seats, state.players, state.canEdit, visibleConfirmation, state::select)
-            if (rule.method.usesDeposits) {
+            if (rule.calculation.usesDeposits) {
                 DepositField(state.depositText, state.canEdit, visibleConfirmation.depositError, state::changeDeposit)
-                if (rule.method == MatchCalculation.M_LEAGUE_V2) Text(M_LEAGUE_DEPOSIT_HINT)
+                if (rule.calculation.showsDepositSettlementHint) Text(DEPOSIT_SETTLEMENT_HINT)
             }
 
             Button(enabled = state.canEdit, onClick = {
@@ -199,7 +199,7 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
 
 internal expect val scoreKeyboardOptions: KeyboardOptions
 
-internal const val M_LEAGUE_DEPOSIT_HINT =
+internal const val DEPOSIT_SETTLEMENT_HINT =
     "3人が同点トップで供託が残っているときは、配る前の点数と供託本数を入力してください。" +
         "それ以外で供託が残っていないときや卓で精算を済ませたときは0本です。"
 
