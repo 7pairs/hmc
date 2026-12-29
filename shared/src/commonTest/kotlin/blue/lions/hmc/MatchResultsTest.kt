@@ -11,6 +11,69 @@ import kotlin.test.assertIs
 class MatchResultsTest {
     private val mLeaguePoints = PlacementPoints(50, 10, -10, -30)
     private val wrcPoints = PlacementPoints(15, 5, -5, -15)
+    private val muLeaguePoints = PlacementPoints(12, 4, -4, -12)
+
+    @Test
+    fun `calculates the six Mahjong Union examples and restores deposits`() {
+        val calculation = calculationFromStorage(WRC_CALCULATION)
+
+        fun assertExample(scores: RawScores, deposits: Int, vararg expected: PlayerResult) {
+            val result = assertIs<MatchResult.Success>(calculateMatchResults(scores, muLeaguePoints, calculation, deposits))
+            assertEquals(expected.toList(), result.players)
+            assertEquals(-10L * deposits, result.players.sumOf { it.pointsInTenths })
+            assertEquals(deposits, calculation.restoreDeposits(scores))
+        }
+
+        assertExample(
+            RawScores(40_700, 30_900, 29_300, 19_100), 0,
+            PlayerResult(1, 227, 40_700), PlayerResult(2, 49, 30_900),
+            PlayerResult(3, -47, 29_300), PlayerResult(4, -229, 19_100),
+        )
+        assertExample(
+            RawScores(38_200, 28_900, 28_900, 24_000), 0,
+            PlayerResult(1, 202, 38_200), PlayerResult(2, -11, 28_900),
+            PlayerResult(2, -11, 28_900), PlayerResult(4, -180, 24_000),
+        )
+        assertExample(
+            RawScores(42_300, 30_900, 26_000, 19_800), 1,
+            PlayerResult(1, 243, 42_300), PlayerResult(2, 49, 30_900),
+            PlayerResult(3, -80, 26_000), PlayerResult(4, -222, 19_800),
+        )
+        assertExample(
+            RawScores(32_000, 32_000, 32_000, 23_000), 1,
+            PlayerResult(1, 60, 32_000), PlayerResult(1, 60, 32_000),
+            PlayerResult(1, 60, 32_000), PlayerResult(4, -190, 23_000),
+        )
+        assertExample(
+            RawScores(39_000, 27_000, 27_000, 27_000), 0,
+            PlayerResult(1, 210, 39_000), PlayerResult(2, -70, 27_000),
+            PlayerResult(2, -70, 27_000), PlayerResult(2, -70, 27_000),
+        )
+        assertExample(
+            RawScores(29_500, 29_500, 29_500, 29_500), 2,
+            PlayerResult(1, -5, 29_500), PlayerResult(1, -5, 29_500),
+            PlayerResult(1, -5, 29_500), PlayerResult(1, -5, 29_500),
+        )
+    }
+
+    @Test
+    fun `checks Mahjong Union deposit inputs before calculating results`() {
+        val calculation = calculationFromStorage(WRC_CALCULATION)
+        val scores = RawScores(32_000, 32_000, 32_000, 23_000)
+
+        assertEquals(
+            MatchResult.Failure(MatchFailureReason.INVALID_DEPOSIT_COUNT),
+            calculateMatchResults(scores, muLeaguePoints, calculation),
+        )
+        assertEquals(
+            MatchResult.Failure(MatchFailureReason.INVALID_DEPOSIT_COUNT),
+            calculateMatchResults(scores, muLeaguePoints, calculation, deposits = -1),
+        )
+        assertEquals(
+            MatchResult.Failure(MatchFailureReason.INVALID_SCORE_TOTAL),
+            calculateMatchResults(scores, muLeaguePoints, calculation, deposits = 0),
+        )
+    }
 
     @Test
     fun `splits edited placement points by seat without breaking a tie`() {

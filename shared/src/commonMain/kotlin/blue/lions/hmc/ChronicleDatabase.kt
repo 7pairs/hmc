@@ -25,6 +25,8 @@ import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 internal const val CHRONICLE_FILENAME = "chronicle.db"
+private const val MU_LEAGUE_RULE_ID = "mu-league-v1"
+private const val MU_LEAGUE_RULE_NAME = "麻将連合"
 
 @Entity(tableName = "players", indices = [Index(value = ["name"], unique = true)])
 internal data class PlayerEntity(@PrimaryKey val id: String, val name: String)
@@ -150,8 +152,8 @@ internal interface ChronicleDao {
         JOIN rules ON rules.id = versions.ruleId
         ORDER BY CASE WHEN rules.preset = 1 THEN
             CASE rules.id WHEN '$INITIAL_RULE_ID' THEN 0 WHEN '$SAIKOUISEN_RULE_ID' THEN 1
-                WHEN '$WRC_RULE_ID' THEN 2 ELSE 3 END
-            ELSE 4 END, rules.rowid, versions.number
+                WHEN '$MU_LEAGUE_RULE_ID' THEN 2 WHEN '$WRC_RULE_ID' THEN 3 ELSE 4 END
+            ELSE 5 END, rules.rowid, versions.number
     """)
     suspend fun rules(): List<RuleVersionRow>
 
@@ -260,7 +262,7 @@ internal interface ChronicleDao {
         PlayerEntity::class, RuleEntity::class, RuleVersionEntity::class, LeagueEntity::class,
         LeagueMemberEntity::class, MatchEntity::class, SeatEntity::class, DeletedMatchEntity::class,
     ],
-    version = 7,
+    version = 8,
 )
 @ConstructedBy(ChronicleDatabaseConstructor::class)
 internal abstract class ChronicleDatabase : RoomDatabase() {
@@ -380,29 +382,33 @@ private fun SQLiteConnection.insertWrcPreset() {
     )
 }
 
+private fun SQLiteConnection.reservePresetName(presetName: String) {
+    val hasCollision = prepare("SELECT 1 FROM rules WHERE name = ? AND preset = 0").use { statement ->
+        statement.bindText(1, presetName)
+        statement.step()
+    }
+    if (!hasCollision) return
+
+    var userName = "${presetName}（ユーザー）"
+    prepare("SELECT 1 FROM rules WHERE name = ?").use { statement ->
+        var number = 2
+        statement.bindText(1, userName)
+        while (statement.step()) {
+            userName = "${presetName}（ユーザー${number++}）"
+            statement.reset()
+            statement.bindText(1, userName)
+        }
+    }
+    prepare("UPDATE rules SET name = ? WHERE name = ?").use { statement ->
+        statement.bindText(1, userName)
+        statement.bindText(2, presetName)
+        statement.step()
+    }
+}
+
 private val addWrcPreset = object : Migration(5, 6) {
     override fun migrate(connection: SQLiteConnection) {
-        val hasCollision = connection.prepare("SELECT 1 FROM rules WHERE name = ? AND preset = 0").use { statement ->
-            statement.bindText(1, WRC_RULE_NAME)
-            statement.step()
-        }
-        if (hasCollision) {
-            var name = "${WRC_RULE_NAME}（ユーザー）"
-            connection.prepare("SELECT 1 FROM rules WHERE name = ?").use { statement ->
-                var number = 2
-                statement.bindText(1, name)
-                while (statement.step()) {
-                    name = "${WRC_RULE_NAME}（ユーザー${number++}）"
-                    statement.reset()
-                    statement.bindText(1, name)
-                }
-            }
-            connection.prepare("UPDATE rules SET name = ? WHERE name = ?").use { statement ->
-                statement.bindText(1, name)
-                statement.bindText(2, WRC_RULE_NAME)
-                statement.step()
-            }
-        }
+        connection.reservePresetName(WRC_RULE_NAME)
         connection.insertWrcPreset()
     }
 }
@@ -420,10 +426,27 @@ private val addMLeagueV2 = object : Migration(6, 7) {
     }
 }
 
+private fun SQLiteConnection.insertMuLeaguePreset() {
+    execSQL("INSERT INTO rules (id, name, preset) VALUES ('$MU_LEAGUE_RULE_ID', '$MU_LEAGUE_RULE_NAME', 1)")
+    execSQL(
+        "INSERT INTO rule_versions (id, ruleId, number, label, calculation, first, second, third, fourth) " +
+            "VALUES ('$MU_LEAGUE_RULE_ID', '$MU_LEAGUE_RULE_ID', 1, '第24期μリーグ', '$WRC_CALCULATION', 12, 4, -4, -12)",
+    )
+}
+
+private val addMuLeaguePreset = object : Migration(7, 8) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.reservePresetName(MU_LEAGUE_RULE_NAME)
+        connection.insertMuLeaguePreset()
+    }
+}
+
 internal fun openChronicle(builder: RoomDatabase.Builder<ChronicleDatabase>): ChronicleDatabase =
     builder
         .setDriver(BundledSQLiteDriver())
-        .addMigrations(addPlayedAt, addSaikouisenRule, addDeletedMatches, addRuleVersions, addWrcPreset, addMLeagueV2)
+        .addMigrations(
+            addPlayedAt, addSaikouisenRule, addDeletedMatches, addRuleVersions, addWrcPreset, addMLeagueV2, addMuLeaguePreset,
+        )
         .addCallback(object : RoomDatabase.Callback() {
             override fun onCreate(connection: SQLiteConnection) {
                 connection.execSQL(
@@ -437,6 +460,7 @@ internal fun openChronicle(builder: RoomDatabase.Builder<ChronicleDatabase>): Ch
                 )
                 connection.insertMLeagueV2()
                 connection.insertWrcPreset()
+                connection.insertMuLeaguePreset()
                 connection.execSQL(
                     "INSERT INTO leagues (id, name, ruleId, pinnedVersionId) " +
                         "VALUES ('$INITIAL_LEAGUE_ID', '初期リーグ', '$INITIAL_RULE_ID', '$M_LEAGUE_V2_ID')",
