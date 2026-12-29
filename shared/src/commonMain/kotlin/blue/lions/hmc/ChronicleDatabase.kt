@@ -27,6 +27,8 @@ import kotlin.uuid.Uuid
 internal const val CHRONICLE_FILENAME = "chronicle.db"
 private const val MU_LEAGUE_RULE_ID = "mu-league-v1"
 private const val MU_LEAGUE_RULE_NAME = "麻将連合"
+private const val RMU_RULE_ID = "rmu-a1-v1"
+private const val RMU_RULE_NAME = "RMU"
 
 @Entity(tableName = "players", indices = [Index(value = ["name"], unique = true)])
 internal data class PlayerEntity(@PrimaryKey val id: String, val name: String)
@@ -152,8 +154,8 @@ internal interface ChronicleDao {
         JOIN rules ON rules.id = versions.ruleId
         ORDER BY CASE WHEN rules.preset = 1 THEN
             CASE rules.id WHEN '$INITIAL_RULE_ID' THEN 0 WHEN '$SAIKOUISEN_RULE_ID' THEN 1
-                WHEN '$MU_LEAGUE_RULE_ID' THEN 2 WHEN '$WRC_RULE_ID' THEN 3 ELSE 4 END
-            ELSE 5 END, rules.rowid, versions.number
+                WHEN '$MU_LEAGUE_RULE_ID' THEN 2 WHEN '$RMU_RULE_ID' THEN 3 WHEN '$WRC_RULE_ID' THEN 4 ELSE 5 END
+            ELSE 6 END, rules.rowid, versions.number
     """)
     suspend fun rules(): List<RuleVersionRow>
 
@@ -262,7 +264,7 @@ internal interface ChronicleDao {
         PlayerEntity::class, RuleEntity::class, RuleVersionEntity::class, LeagueEntity::class,
         LeagueMemberEntity::class, MatchEntity::class, SeatEntity::class, DeletedMatchEntity::class,
     ],
-    version = 8,
+    version = 9,
 )
 @ConstructedBy(ChronicleDatabaseConstructor::class)
 internal abstract class ChronicleDatabase : RoomDatabase() {
@@ -441,11 +443,27 @@ private val addMuLeaguePreset = object : Migration(7, 8) {
     }
 }
 
+private fun SQLiteConnection.insertRmuPreset() {
+    execSQL("INSERT INTO rules (id, name, preset) VALUES ('$RMU_RULE_ID', '$RMU_RULE_NAME', 1)")
+    execSQL(
+        "INSERT INTO rule_versions (id, ruleId, number, label, calculation, first, second, third, fourth) " +
+            "VALUES ('$RMU_RULE_ID', '$RMU_RULE_ID', 1, '第18期令昭位戦A1リーグ', '$WRC_CALCULATION', 15, 5, -5, -15)",
+    )
+}
+
+private val addRmuPreset = object : Migration(8, 9) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.reservePresetName(RMU_RULE_NAME)
+        connection.insertRmuPreset()
+    }
+}
+
 internal fun openChronicle(builder: RoomDatabase.Builder<ChronicleDatabase>): ChronicleDatabase =
     builder
         .setDriver(BundledSQLiteDriver())
         .addMigrations(
-            addPlayedAt, addSaikouisenRule, addDeletedMatches, addRuleVersions, addWrcPreset, addMLeagueV2, addMuLeaguePreset,
+            addPlayedAt, addSaikouisenRule, addDeletedMatches, addRuleVersions,
+            addWrcPreset, addMLeagueV2, addMuLeaguePreset, addRmuPreset,
         )
         .addCallback(object : RoomDatabase.Callback() {
             override fun onCreate(connection: SQLiteConnection) {
@@ -461,6 +479,7 @@ internal fun openChronicle(builder: RoomDatabase.Builder<ChronicleDatabase>): Ch
                 connection.insertMLeagueV2()
                 connection.insertWrcPreset()
                 connection.insertMuLeaguePreset()
+                connection.insertRmuPreset()
                 connection.execSQL(
                     "INSERT INTO leagues (id, name, ruleId, pinnedVersionId) " +
                         "VALUES ('$INITIAL_LEAGUE_ID', '初期リーグ', '$INITIAL_RULE_ID', '$M_LEAGUE_V2_ID')",
