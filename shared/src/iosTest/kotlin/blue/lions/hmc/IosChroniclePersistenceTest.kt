@@ -13,6 +13,24 @@ import platform.Foundation.NSTemporaryDirectory
 
 class IosChroniclePersistenceTest {
     @Test
+    fun registersMuLeagueInNewDatabases() = exercise { registersMuLeagueInNewDatabases() }
+
+    @Test
+    fun addsMuLeagueWhenMigratingVersionSeven() = exercise { addsMuLeagueWhenMigratingVersionSeven() }
+
+    @Test
+    fun keepsUserRuleVersionsWhenReservingTheOfficialMuLeagueName() =
+        exercise { keepsUserRuleVersionsWhenReservingTheOfficialMuLeagueName() }
+
+    @Test
+    fun restoresSavedMuLeagueDepositsAndResultsAfterReopening() =
+        exercise { restoresSavedMuLeagueDepositsAndResultsAfterReopening() }
+
+    @Test
+    fun copiesMuLeagueWithItsCalculationAndPlacementPoints() =
+        exercise { copiesMuLeagueWithItsCalculationAndPlacementPoints() }
+
+    @Test
     fun addsWrcWhenOpeningVersionFiveWithoutANameCollision() = exercise { addsWrcWhenOpeningVersionFiveWithoutANameCollision() }
 
     @Test
