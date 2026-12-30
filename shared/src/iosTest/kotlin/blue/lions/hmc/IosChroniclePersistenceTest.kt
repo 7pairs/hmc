@@ -13,6 +13,23 @@ import platform.Foundation.NSTemporaryDirectory
 
 class IosChroniclePersistenceTest {
     @Test
+    fun registersRmuInNewDatabases() = exercise { registersRmuInNewDatabases() }
+
+    @Test
+    fun addsRmuWhenMigratingVersionsEightAndSeven() = exercise { addsRmuWhenMigratingVersionsEightAndSeven() }
+
+    @Test
+    fun keepsUserRuleVersionsWhenReservingTheOfficialRmuName() =
+        exercise { keepsUserRuleVersionsWhenReservingTheOfficialRmuName() }
+
+    @Test
+    fun usesRmuPresetForTheSixExamplesAndRestoresTheRecordedVersion() =
+        exercise { usesRmuPresetForTheSixExamplesAndRestoresTheRecordedVersion() }
+
+    @Test
+    fun copiesRmuWithItsCalculationAndPlacementPoints() = exercise { copiesRmuWithItsCalculationAndPlacementPoints() }
+
+    @Test
     fun registersMuLeagueInNewDatabases() = exercise { registersMuLeagueInNewDatabases() }
 
     @Test
