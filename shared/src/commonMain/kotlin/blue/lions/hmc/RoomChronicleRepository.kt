@@ -326,6 +326,7 @@ internal class RoomChronicleRepository(
 private val storedCalculations = mapOf(
     M_LEAGUE_CALCULATION to tableSettledCalculation,
     M_LEAGUE_V2_CALCULATION to tableSettledCalculation.copy(usesDeposits = true, maxTieSize = 4),
+    NPM_CALCULATION to tableDepositCalculation.copy(startingScore = 25_000, maxTieSize = 4),
     SAIKOUISEN_CALCULATION to tableDepositCalculation,
     WRC_CALCULATION to tableDepositCalculation.copy(maxTieSize = 4),
 )
