@@ -11,6 +11,29 @@ import kotlin.test.Test
 
 class AndroidChroniclePersistenceTest {
     @Test
+    fun registersNpmInNewDatabases() = exercise { registersNpmInNewDatabases() }
+
+    @Test
+    fun addsNpmWhenMigratingVersionsNineAndEight() =
+        exercise { addsNpmWhenMigratingVersionsNineAndEight() }
+
+    @Test
+    fun keepsBothUserRulesWhenReservingTheOfficialNpmName() =
+        exercise { keepsBothUserRulesWhenReservingTheOfficialNpmName() }
+
+    @Test
+    fun usesNpmForTheFiveExamplesAndRestoresDeposits() =
+        exercise { usesNpmForTheFiveExamplesAndRestoresDeposits() }
+
+    @Test
+    fun keepsNpmCalculationWhenCopyingAndEditingPlacementPoints() =
+        exercise { keepsNpmCalculationWhenCopyingAndEditingPlacementPoints() }
+
+    @Test
+    fun keepsTheRecordedNpmVersionInCorrectionsStandingsAndCsv() =
+        exercise { keepsTheRecordedNpmVersionInCorrectionsStandingsAndCsv() }
+
+    @Test
     fun registersRmuInNewDatabases() = exercise { registersRmuInNewDatabases() }
 
     @Test
