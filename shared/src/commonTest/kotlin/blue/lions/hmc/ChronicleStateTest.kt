@@ -1585,6 +1585,37 @@ class ChronicleStateTest {
     }
 
     @Test
+    fun `keeps a saved penalty when correcting only scores`() = immediate {
+        loadRoster()
+        val match = correctionMatch(eastPenaltyInTenths = 200)
+        val editor = openCorrection(match)
+
+        correctScores(editor)
+        state.saveCorrection()
+
+        val penalized = repository.corrections.single().seats.single { it.penaltyInTenths != null }
+        assertEquals("A", penalized.playerId)
+        assertEquals(45000, penalized.score)
+        assertEquals(200, penalized.penaltyInTenths)
+    }
+
+    @Test
+    fun `keeps a saved penalty with its player when swapping seats`() = immediate {
+        loadRoster()
+        val match = correctionMatch(eastPenaltyInTenths = 200)
+        val editor = openCorrection(match)
+
+        editor.select(0, "B")
+        editor.confirm()
+        state.saveCorrection()
+
+        val penalized = repository.corrections.single().seats.single { it.penaltyInTenths != null }
+        assertEquals("A", penalized.playerId)
+        assertEquals(Seat.SOUTH, penalized.seat)
+        assertEquals(200, penalized.penaltyInTenths)
+    }
+
+    @Test
     fun `asks how to handle newly entered penalties when replacing players`() = immediate {
         loadRoster()
         repository.roster.add(Player("E", "E"))
@@ -1735,10 +1766,15 @@ class ChronicleStateTest {
         assertTrue(editor.canSave)
     }
 
-    private fun correctionMatch(): SavedMatch {
+    private fun correctionMatch(eastPenaltyInTenths: Int? = null): SavedMatch {
         val match = historyMatch("saved")
         val scores = listOf(35000, 40000, 15000, 10000)
-        return match.copy(seats = match.seats.mapIndexed { index, seat -> seat.copy(score = scores[index]) })
+        return match.copy(seats = match.seats.mapIndexed { index, seat ->
+            seat.copy(
+                score = scores[index],
+                penaltyInTenths = if (seat.seat == Seat.EAST) eastPenaltyInTenths else seat.penaltyInTenths,
+            )
+        })
     }
 
     private fun historyMatch(id: String): SavedMatch {
