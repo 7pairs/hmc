@@ -1569,6 +1569,188 @@ class ChronicleStateTest {
         return matches
     }
 
+    @Test
+    fun `saves penalty only edits without requiring a score confirmation`() = immediate {
+        loadRoster()
+        val match = correctionMatch()
+        val editor = openCorrection(match)
+        val east = match.seats.first().player.id
+
+        editor.changePenalty(east, "20.0")
+        assertTrue(editor.canSave)
+        state.saveCorrection()
+
+        assertEquals(200, repository.corrections.single().seats.first().penaltyInTenths)
+        assertEquals(200, assertNotNull(state.selectedHistoryMatch).seatResults.first().saved.penaltyInTenths)
+    }
+
+    @Test
+    fun `keeps a saved penalty when correcting only scores`() = immediate {
+        loadRoster()
+        val match = correctionMatch(eastPenaltyInTenths = 200)
+        val editor = openCorrection(match)
+
+        correctScores(editor)
+        state.saveCorrection()
+
+        val penalized = repository.corrections.single().seats.single { it.penaltyInTenths != null }
+        assertEquals("A", penalized.playerId)
+        assertEquals(45000, penalized.score)
+        assertEquals(200, penalized.penaltyInTenths)
+    }
+
+    @Test
+    fun `keeps a saved penalty with its player when swapping seats`() = immediate {
+        loadRoster()
+        val match = correctionMatch(eastPenaltyInTenths = 200)
+        val editor = openCorrection(match)
+
+        editor.select(0, "B")
+        editor.confirm()
+        state.saveCorrection()
+
+        val penalized = repository.corrections.single().seats.single { it.penaltyInTenths != null }
+        assertEquals("A", penalized.playerId)
+        assertEquals(Seat.SOUTH, penalized.seat)
+        assertEquals(200, penalized.penaltyInTenths)
+    }
+
+    @Test
+    fun `asks how to handle newly entered penalties when replacing players`() = immediate {
+        loadRoster()
+        repository.roster.add(Player("E", "E"))
+        val match = correctionMatch()
+        val editor = openCorrection(match)
+        val east = match.seats.first().player.id
+        editor.changePenalty(east, "20")
+        editor.select(0, "E")
+        editor.confirm()
+        state.saveCorrection()
+
+        assertTrue(editor.showPenaltyConfirmation)
+        assertEquals(listOf("E"), editor.penaltyTargets.map { it.id })
+        assertTrue(repository.corrections.isEmpty())
+        editor.choosePenalty(east, null)
+        assertNull(editor.request().seats.first().penaltyInTenths)
+        editor.dismissPenalties()
+        assertEquals("20", editor.penalties.text(east))
+        state.saveCorrection()
+        editor.choosePenalty(east, "E")
+        assertTrue(editor.confirmPenalties())
+        state.saveCorrection()
+
+        val saved = repository.corrections.single().seats.first()
+        assertEquals("E", saved.playerId)
+        assertEquals(200, saved.penaltyInTenths)
+    }
+
+    @Test
+    fun `confirms the penalty of a player added and replaced in the same correction`() = immediate {
+        loadRoster()
+        repository.roster.addAll(listOf(Player("E", "E"), Player("F", "F")))
+        val editor = openCorrection(correctionMatch())
+        editor.select(0, "E")
+        editor.changePenalty("E", "20")
+        editor.select(0, "F")
+        editor.confirm()
+        state.saveCorrection()
+
+        assertTrue(editor.showPenaltyConfirmation)
+        assertEquals(listOf(DepartingPenalty(Player("E", "E"), 200, true)), editor.departingPenalties)
+        assertEquals(listOf("F"), editor.penaltyTargets.map { it.id })
+        assertTrue(repository.corrections.isEmpty())
+        editor.choosePenalty("E", null)
+        assertNull(editor.request().seats.first().penaltyInTenths)
+        editor.choosePenalty("E", "F")
+        assertTrue(editor.confirmPenalties())
+        state.saveCorrection()
+
+        val saved = repository.corrections.single().seats.first()
+        assertEquals("F", saved.playerId)
+        assertEquals(200, saved.penaltyInTenths)
+    }
+
+    @Test
+    fun `blocks saving when an added player leaves with an invalid penalty and the original lineup is restored`() = immediate {
+        loadRoster()
+        repository.roster.add(Player("E", "E"))
+        val match = correctionMatch()
+        val editor = openCorrection(match)
+        editor.select(0, "E")
+        editor.changePenalty("E", "1.23")
+        editor.select(0, match.seats.first().player.id)
+
+        assertTrue(editor.hasChanges)
+        assertTrue(editor.canSave)
+        state.saveCorrection()
+        assertTrue(assertNotNull(editor.departingPenaltyError).startsWith("E "))
+        assertTrue(repository.corrections.isEmpty())
+    }
+
+    @Test
+    fun `cancels a temporary penalty without saving an unchanged correction`() = immediate {
+        loadRoster()
+        repository.roster.add(Player("E", "E"))
+        val match = correctionMatch()
+        val editor = openCorrection(match)
+        editor.select(0, "E")
+        editor.changePenalty("E", "20")
+        editor.select(0, match.seats.first().player.id)
+        state.saveCorrection()
+
+        assertTrue(editor.showPenaltyConfirmation)
+        editor.choosePenalty("E", null)
+        assertTrue(editor.confirmPenalties())
+        state.saveCorrection()
+
+        assertTrue(repository.corrections.isEmpty())
+        assertFalse(state.correctionSaved)
+        assertEquals(editor, state.correction)
+        assertEquals("", editor.penalties.text("E"))
+        assertFalse(editor.hasChanges)
+        assertFalse(editor.canSave)
+    }
+
+    @Test
+    fun `saves a date change when also cancelling a temporary penalty`() = immediate {
+        loadRoster()
+        repository.roster.add(Player("E", "E"))
+        val match = correctionMatch()
+        val editor = openCorrection(match)
+        editor.select(0, "E")
+        editor.changePenalty("E", "20")
+        editor.select(0, match.seats.first().player.id)
+        val newDate = match.playedAtMillis - 60_000L
+        editor.changeDate(newDate)
+        state.saveCorrection()
+
+        assertTrue(editor.showPenaltyConfirmation)
+        editor.choosePenalty("E", null)
+        assertTrue(editor.confirmPenalties())
+        state.saveCorrection()
+
+        val request = repository.corrections.single()
+        assertEquals(newDate, request.playedAtMillis)
+        assertEquals(match.toMatchRecord().seats, request.seats)
+        assertTrue(state.correctionSaved)
+    }
+
+    @Test
+    fun `validates the current penalty when saving a confirmed match`() = immediate {
+        prepareMatch()
+        val east = checkNotNull(state.seats.first())
+        for (invalid in listOf("0", "-20", "1.23", "214748364.8")) {
+            state.penalties.change(east, invalid)
+            state.save()
+            assertEquals(setOf(east), state.penalties.invalidPlayers)
+            assertTrue(repository.saves.isEmpty())
+            assertTrue(state.canSave)
+        }
+        state.penalties.change(east, "214748364.7")
+        state.save()
+        assertEquals(Int.MAX_VALUE, repository.saves.single().seats.first().penaltyInTenths)
+    }
+
     private suspend fun openCorrection(match: SavedMatch): MatchCorrectionState {
         repository.historyMatches = listOf(match)
         if (state.screen == Screen.STANDINGS) state.openHistory()
@@ -1584,10 +1766,15 @@ class ChronicleStateTest {
         assertTrue(editor.canSave)
     }
 
-    private fun correctionMatch(): SavedMatch {
+    private fun correctionMatch(eastPenaltyInTenths: Int? = null): SavedMatch {
         val match = historyMatch("saved")
         val scores = listOf(35000, 40000, 15000, 10000)
-        return match.copy(seats = match.seats.mapIndexed { index, seat -> seat.copy(score = scores[index]) })
+        return match.copy(seats = match.seats.mapIndexed { index, seat ->
+            seat.copy(
+                score = scores[index],
+                penaltyInTenths = if (seat.seat == Seat.EAST) eastPenaltyInTenths else seat.penaltyInTenths,
+            )
+        })
     }
 
     private fun historyMatch(id: String): SavedMatch {

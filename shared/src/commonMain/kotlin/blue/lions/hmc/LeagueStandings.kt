@@ -36,7 +36,7 @@ internal fun calculateLeagueStandings(source: LeagueStandingsSource): LeagueStan
         seats.forEachIndexed { index, seat ->
             val total = totalsById.getValue(seat.player.id)
             total.appearances++
-            total.pointsInTenths += result.players[index].pointsInTenths
+            total.pointsInTenths += result.players[index].pointsInTenths - (seat.penaltyInTenths ?: 0).toLong()
         }
     }
 

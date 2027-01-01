@@ -13,6 +13,14 @@ import platform.Foundation.NSTemporaryDirectory
 
 class IosChroniclePersistenceTest {
     @Test
+    fun migratesVersionTenWithoutChangingHistoryStandingsOrCsv() =
+        exercise { migratesVersionTenWithoutChangingHistoryStandingsOrCsv() }
+
+    @Test
+    fun reconcilesPenaltiesAndRollsBackChangesToPlayersAndPenalties() =
+        exercise { reconcilesPenaltiesAndRollsBackChangesToPlayersAndPenalties() }
+
+    @Test
     fun registersNpmInNewDatabases() = exercise { registersNpmInNewDatabases() }
 
     @Test

@@ -11,6 +11,14 @@ import kotlin.test.Test
 
 class AndroidChroniclePersistenceTest {
     @Test
+    fun migratesVersionTenWithoutChangingHistoryStandingsOrCsv() =
+        exercise { migratesVersionTenWithoutChangingHistoryStandingsOrCsv() }
+
+    @Test
+    fun reconcilesPenaltiesAndRollsBackChangesToPlayersAndPenalties() =
+        exercise { reconcilesPenaltiesAndRollsBackChangesToPlayersAndPenalties() }
+
+    @Test
     fun registersNpmInNewDatabases() = exercise { registersNpmInNewDatabases() }
 
     @Test

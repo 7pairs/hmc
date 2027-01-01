@@ -19,6 +19,8 @@ internal sealed interface MatchRuleOptions {
     data class Ready(val rules: List<MatchRule>) : MatchRuleOptions
 }
 
+internal data class DepartingPenalty(val player: Player, val amount: Int, val canTransfer: Boolean)
+
 @OptIn(ExperimentalFoundationApi::class)
 internal class MatchCorrectionState(
     match: HistoryMatch,
@@ -35,6 +37,17 @@ internal class MatchCorrectionState(
     private val names = playersById.mapValues { (_, player) -> player.name }
 
     val fields = ordered.map { TextFieldState(it.score.toString()) }
+    private val originalPenalties = ordered.mapNotNull { seat ->
+        seat.penaltyInTenths?.let { seat.player.id to it }
+    }.toMap()
+    val penalties = PenaltyDraft(originalPenalties.mapValues { (_, amount) -> formatDecimalPoints(amount.toLong()) })
+    private val originalPlayerIds = original.seats.map { it.playerId }.toSet()
+    var penaltyChoices by mutableStateOf<Map<String, String?>>(emptyMap())
+        private set
+    var showPenaltyConfirmation by mutableStateOf(false)
+        private set
+    var departingPenaltyError by mutableStateOf<String?>(null)
+        private set
     var ruleOptions by mutableStateOf<MatchRuleOptions>(MatchRuleOptions.Loading)
     private val rules get() = (ruleOptions as? MatchRuleOptions.Ready)?.rules.orEmpty()
     var rule by mutableStateOf(originalRule)
@@ -59,7 +72,8 @@ internal class MatchCorrectionState(
     private var editedPlayers by mutableStateOf(List(Seat.entries.size) { false })
 
     val canEdit: Boolean
-        get() = !showDiscard && (state == CorrectionState.EDITING || state == CorrectionState.RETRY)
+        get() = !showDiscard && !showPenaltyConfirmation &&
+            (state == CorrectionState.EDITING || state == CorrectionState.RETRY)
     private val seatsChanged: Boolean
         get() = ordered.indices.any { index ->
             seats[index] != ordered[index].player.id || fields[index].text.toString() != ordered[index].score.toString()
@@ -68,7 +82,13 @@ internal class MatchCorrectionState(
     val ruleChanged: Boolean get() = rule.id != originalRule.id
     private val scoreInputsChanged: Boolean
         get() = ruleChanged || seatsChanged || (rule.calculation.usesDeposits && depositDraft != originalDeposit)
-    val hasChanges: Boolean get() = dateChanged || scoreInputsChanged
+    private val penaltiesChanged: Boolean
+        get() = departingPenaltyPlayerIds.isNotEmpty() || original.seats.any { seat ->
+            val input = penalties.text(seat.playerId)
+            val amount = parsePenalty(input)
+            (input.isNotEmpty() && amount == null) || amount != seat.penaltyInTenths
+        }
+    val hasChanges: Boolean get() = dateChanged || scoreInputsChanged || penaltiesChanged
     private val editedScores: List<Boolean>
         get() = fields.mapIndexed { index, field ->
             field.undoState.canUndo || field.undoState.canRedo || field.text.toString() != confirmedTexts[index]
@@ -78,11 +98,74 @@ internal class MatchCorrectionState(
     val canSave: Boolean
         get() = canEdit && if (scoreInputsChanged) {
             val current = confirmed
-            current != null && (dateChanged || ruleChanged || current.seats != original.seats) &&
+            current != null && (dateChanged || ruleChanged || penaltiesChanged ||
+                current.seats != original.seats.map { it.copy(penaltyInTenths = null) }) &&
                 editedPlayers.none { it } && editedScores.none { it }
         } else {
-            dateChanged
+            dateChanged || penaltiesChanged
         }
+
+    private val departingPenaltyPlayerIds: Set<String>
+        get() = (originalPenalties.keys + penalties.texts.keys) - seats.toSet()
+
+    val departingPenalties: List<DepartingPenalty>
+        get() = departingPenaltyPlayerIds.mapNotNull { id ->
+            val editedAmount = parsePenalty(penalties.text(id))
+            val amount = editedAmount ?: originalPenalties[id] ?: return@mapNotNull null
+            DepartingPenalty(playersById.getValue(id), amount, editedAmount != null)
+        }
+
+    val penaltyTargets: List<Player>
+        get() = seats.filter { it !in originalPlayerIds }.map(playersById::getValue)
+
+    val canConfirmPenalties: Boolean
+        get() = showPenaltyConfirmation && departingPenalties.all { it.player.id in penaltyChoices }
+
+    fun changePenalty(playerId: String, text: String) {
+        if (!canEdit || playerId !in seats || text == penalties.text(playerId)) return
+        penalties.change(playerId, text)
+        penaltyChoices = emptyMap()
+        departingPenaltyError = null
+    }
+
+    fun preparePenalties(): Boolean {
+        if (!penalties.validate(seats)) return false
+        val invalidDeparted = departingPenaltyPlayerIds.filter { id ->
+            penalties.text(id).isNotEmpty() && parsePenalty(penalties.text(id)) == null
+        }
+        departingPenaltyError = invalidDeparted.takeIf { it.isNotEmpty() }?.let { ids ->
+            val names = ids.joinToString("、") { playersById.getValue(it).name }
+            "$names を席に割り当て直して、減点の入力を確認してください。"
+        }
+        if (departingPenaltyError != null) return false
+        showPenaltyConfirmation = departingPenalties.any { it.player.id !in penaltyChoices }
+        return !showPenaltyConfirmation
+    }
+
+    fun choosePenalty(playerId: String, targetId: String?) {
+        if (!showPenaltyConfirmation) return
+        val departure = departingPenalties.find { it.player.id == playerId } ?: return
+        if (targetId != null && (!departure.canTransfer || penaltyTargets.none { it.id == targetId } ||
+                penalties.text(targetId).isNotEmpty() || penaltyChoices.any { it.key != playerId && it.value == targetId })
+        ) return
+        penaltyChoices = penaltyChoices + (playerId to targetId)
+    }
+
+    fun dismissPenalties() {
+        showPenaltyConfirmation = false
+        penaltyChoices = emptyMap()
+    }
+
+    fun confirmPenalties(): Boolean {
+        if (!canConfirmPenalties) return false
+        showPenaltyConfirmation = false
+        return true
+    }
+
+    fun clearDepartingPenaltyInputs() {
+        departingPenaltyPlayerIds.forEach { penalties.change(it, "") }
+        penaltyChoices = emptyMap()
+    }
 
     fun changeDate(millis: Long) {
         if (!canEdit) return
@@ -98,6 +181,10 @@ internal class MatchCorrectionState(
     fun select(seat: Int, player: String) {
         if (!canEdit || candidates.none { it.id == player }) return
         val updated = assignPlayer(seats, seat, player).map { checkNotNull(it) }
+        if (updated != seats) {
+            penaltyChoices = emptyMap()
+            departingPenaltyError = null
+        }
         editedPlayers = seats.indices.map { editedPlayers[it] || seats[it] != updated[it] }
         seats = updated
     }
@@ -143,14 +230,19 @@ internal class MatchCorrectionState(
     }
 
     fun request(): MatchCorrection {
-        if (!scoreInputsChanged) return MatchCorrection(original, original.seats, playedAtMillis)
-        val current = checkNotNull(confirmed)
-        return MatchCorrection(original, current.seats, playedAtMillis, current.ruleId)
+        val current = if (scoreInputsChanged) checkNotNull(confirmed) else ConfirmedMatch(originalRule.id, original.seats)
+        val transferred = departingPenalties.mapNotNull { penalty ->
+            penaltyChoices[penalty.player.id]?.let { it to penalty.amount }
+        }.toMap()
+        val updated = current.seats.map { seat ->
+            seat.copy(penaltyInTenths = transferred[seat.playerId] ?: parsePenalty(penalties.text(seat.playerId)))
+        }
+        return MatchCorrection(original, updated, playedAtMillis, current.ruleId)
     }
 
     fun savedRule(correction: MatchCorrection): MatchRule =
         if (correction.ruleId == originalRule.id) originalRule else rules.first { it.id == correction.ruleId }
 
     fun savedSeats(correction: MatchCorrection): List<SavedMatchSeat> =
-        correction.seats.map { SavedMatchSeat(it.seat, playersById.getValue(it.playerId), it.score) }
+        correction.seats.map { SavedMatchSeat(it.seat, playersById.getValue(it.playerId), it.score, it.penaltyInTenths) }
 }

@@ -54,6 +54,18 @@ class ReconciliationCsvTest {
     }
 
     @Test
+    fun `writes penalties in their own player columns without changing the score`() {
+        val first = matches.first().copy(seats = matches.first().seats.map {
+            if (it.seat == Seat.EAST) it.copy(penaltyInTenths = 105) else it
+        })
+        val day = buildMatchHistory(listOf(first), TimeZone.of("Asia/Tokyo")).single()
+        val rows = buildReconciliationCsv(league.name, day, listOf(players[3], players[0], players[4]))
+            .bytes.decodeToString().split("\r\n")
+
+        assertEquals("1,16:00,北,3900,-36.1,,東,23000,3.0,-10.5,,,,", rows[1])
+    }
+
+    @Test
     fun `quotes newlines and truncates names on a UTF8 boundary`() {
         val renamed = players.toMutableList().apply { this[0] = Player("a", "佐\r\n藤") }
         val csv = buildReconciliationCsv("/\\\u0000" + "選手".repeat(30) + "🌸".repeat(50), day, renamed)

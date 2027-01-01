@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -324,6 +325,9 @@ private fun HistoryDetails(match: HistoryMatch, state: ChronicleState, scope: Co
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("${scoreSeatNames[seat.ordinal]}　${row.name}", style = MaterialTheme.typography.titleMedium)
                 Text("${row.score} 点　${row.place}位　${row.points}")
+                match.seatResults[seat.ordinal].saved.penaltyInTenths?.let {
+                    Text("ペナルティ ${formatPoints(-it.toLong())}")
+                }
                 HorizontalDivider()
             }
         }
@@ -420,12 +424,14 @@ private fun HistoryCorrection(
             )
             if (editor.rule.calculation.showsDepositSettlementHint) Text(DEPOSIT_SETTLEMENT_HINT)
         }
+        PenaltyFields(editor.penalties, editor.seats, editor.candidates, editor.canEdit, editor::changePenalty)
         Button(enabled = editor.canEdit, onClick = {
             focusManager.clearFocus()
             editor.confirm()
         }) { Text("成績を確認") }
 
         ScoreResults(confirmation)
+        editor.departingPenaltyError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (editor.dateSaveError) Text(FUTURE_MATCH_DATE, color = MaterialTheme.colorScheme.error)
         if (editor.ruleChanged) Text("適用ルールを${editor.rule.displayName}に変更して保存します。")
         Button(enabled = editor.canSave, onClick = {
@@ -447,6 +453,65 @@ private fun HistoryCorrection(
             },
         )
     }
+    if (editor.showPenaltyConfirmation) {
+        PenaltyCorrectionConfirmation(editor) {
+            if (editor.confirmPenalties()) scope.launch { state.saveCorrection() }
+        }
+    }
+}
+
+@Composable
+private fun PenaltyCorrectionConfirmation(editor: MatchCorrectionState, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = editor::dismissPenalties,
+        title = { Text("減点の扱いを確認") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                for (penalty in editor.departingPenalties) {
+                    val id = penalty.player.id
+                    val amount = formatPoints(-penalty.amount.toLong())
+                    val selected = editor.penaltyChoices[id]
+                    var menuOpen by remember(id) { mutableStateOf(false) }
+                    Text("${penalty.player.name} $amount")
+                    Box {
+                        OutlinedButton(onClick = { menuOpen = true }) {
+                            Text(when {
+                                selected != null -> "${editor.penaltyTargets.first { it.id == selected }.name} に $amount"
+                                id in editor.penaltyChoices -> "減点を取り消す"
+                                else -> "減点の扱いを選ぶ"
+                            })
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(text = { Text("減点を取り消す") }, onClick = {
+                                editor.choosePenalty(id, null)
+                                menuOpen = false
+                            })
+                            if (penalty.canTransfer) {
+                                for (target in editor.penaltyTargets) {
+                                    val hasPenalty = editor.penalties.text(target.id).isNotEmpty()
+                                    val taken = editor.penaltyChoices.any { it.key != id && it.value == target.id }
+                                    DropdownMenuItem(
+                                        text = { Text(if (hasPenalty) "${target.name}（入力欄を空にしてください）"
+                                            else "${target.name} に付け直す") },
+                                        enabled = !hasPenalty && !taken,
+                                        onClick = {
+                                            editor.choosePenalty(id, target.id)
+                                            menuOpen = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onConfirm, enabled = editor.canConfirmPenalties) { Text("訂正を保存") } },
+        dismissButton = { TextButton(onClick = editor::dismissPenalties) { Text("キャンセル") } },
+    )
 }
 
 @Composable
