@@ -29,6 +29,91 @@ private val expectedPresetVersionIds = listOf(
 )
 
 internal class ChroniclePersistenceChecks(private val path: String, private val open: () -> ChronicleDatabase) {
+    suspend fun migratesVersionTenWithoutChangingHistoryStandingsOrCsv() {
+        val (original, standings, csv) = withDatabase { _, repository ->
+            val roster = registerPlayers(repository)
+            val original = match("legacy-penalty", roster)
+            assertEquals(SaveResult.SAVED, repository.save(original))
+            val history = buildMatchHistory(repository.history(INITIAL_LEAGUE_ID), TimeZone.UTC)
+            Triple(original, calculateLeagueStandings(repository.standingsSource(INITIAL_LEAGUE_ID)),
+                buildReconciliationCsv("リーグ", history.single(), roster).bytes.decodeToString())
+        }
+        recreateLegacyDatabase(path, 10)
+        withDatabase { db, repository ->
+            assertEquals(11, db.intQuery("PRAGMA user_version"))
+            val saved = repository.history(INITIAL_LEAGUE_ID).single()
+            assertEquals(original, saved.toMatchRecord())
+            assertEquals(standings, calculateLeagueStandings(repository.standingsSource(INITIAL_LEAGUE_ID)))
+            val history = buildMatchHistory(listOf(saved), TimeZone.UTC)
+            assertEquals(csv, buildReconciliationCsv("リーグ", history.single(), repository.players()).bytes.decodeToString())
+            val withPenalty = original.seats.map { if (it.seat == Seat.EAST) it.copy(penaltyInTenths = 105) else it }
+            assertEquals(CorrectionResult.SAVED, repository.correct(MatchCorrection(original, withPenalty)))
+        }
+        withDatabase { _, repository ->
+            assertEquals(105, repository.history(INITIAL_LEAGUE_ID).single().seats.first { it.seat == Seat.EAST }.penaltyInTenths)
+        }
+    }
+
+    suspend fun reconcilesPenaltiesAndRollsBackChangesToPlayersAndPenalties() {
+        val original = withDatabase { db, repository ->
+            val roster = registerPlayers(repository)
+            val unpenalized = match("penalty", roster)
+            val original = unpenalized.copy(seats = unpenalized.seats.map {
+                if (it.seat == Seat.EAST) it.copy(penaltyInTenths = 200) else it
+            })
+            assertEquals(SaveResult.SAVED, repository.save(original))
+            assertEquals(SaveResult.SAVED, repository.reconcile(original))
+            assertEquals(SaveResult.CONFLICT, repository.reconcile(unpenalized))
+
+            val reassigned = original.seats.map {
+                if (it.seat == Seat.EAST) it.copy(playerId = roster.last().id, penaltyInTenths = 105) else it
+            }
+            db.execute("CREATE TRIGGER reject_north BEFORE INSERT ON match_seats WHEN NEW.seat = 'NORTH' BEGIN SELECT RAISE(ABORT, 'test'); END")
+            val correction = MatchCorrection(original, reassigned, playedAtMillis = original.playedAtMillis - 1)
+            assertEquals(CorrectionResult.RETRY, repository.correct(correction))
+            original
+        }
+
+        val correction = MatchCorrection(original, original.seats.map {
+            if (it.seat == Seat.EAST) it.copy(penaltyInTenths = 105) else it
+        })
+        withDatabase { _, repository ->
+            assertEquals(original, repository.history(INITIAL_LEAGUE_ID).single().toMatchRecord())
+            assertEquals(CorrectionResult.RETRY, repository.correct(correction))
+        }
+
+        val third = withDatabase { db, repository ->
+            assertEquals(original, repository.history(INITIAL_LEAGUE_ID).single().toMatchRecord())
+            db.execute("DROP TRIGGER reject_north")
+            var committed = false
+            val losingResult = RoomChronicleRepository(db) {
+                committed = true
+                error("Commit result lost")
+            }
+            assertEquals(CorrectionResult.SAVED, losingResult.correct(correction))
+            assertTrue(committed)
+            assertEquals(CorrectionResult.CONFLICT, repository.correct(correction))
+            assertEquals(DeletionResult.CONFLICT, repository.deleteMatch(original))
+
+            val updated = original.copy(seats = correction.seats)
+            val third = updated.copy(seats = updated.seats.map {
+                if (it.seat == Seat.EAST) it.copy(penaltyInTenths = 300) else it
+            })
+            assertEquals(CorrectionResult.SAVED, repository.correct(MatchCorrection(updated, third.seats)))
+            assertEquals(CorrectionResult.CONFLICT, repository.reconcileCorrection(correction))
+            db.execute("CREATE TRIGGER reject_delete BEFORE DELETE ON matches BEGIN SELECT RAISE(ABORT, 'test'); END")
+            assertEquals(DeletionResult.RETRY, repository.deleteMatch(third))
+            third
+        }
+        withDatabase { db, repository ->
+            assertEquals(third, repository.history(INITIAL_LEAGUE_ID).single().toMatchRecord())
+            db.execute("DROP TRIGGER reject_delete")
+            assertEquals(DeletionResult.DELETED, repository.deleteMatch(third))
+            assertEquals(0, db.count("match_seats"))
+        }
+        withDatabase { _, repository -> assertTrue(repository.history(INITIAL_LEAGUE_ID).isEmpty()) }
+    }
+
     suspend fun registersNpmInNewDatabases() {
         repeat(2) {
             withDatabase { db, repository ->
@@ -313,7 +398,7 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             preset,
         )
         assertEquals(expectedPresetVersionIds, repository.rules().filter { it.preset }.map { it.id })
-        assertEquals(10, db.intQuery("PRAGMA user_version"))
+        assertEquals(11, db.intQuery("PRAGMA user_version"))
         assertEquals(1, db.intQuery("SELECT count(*) FROM rules WHERE id = '$expectedNpmId'"))
         assertEquals(
             1,
@@ -508,7 +593,7 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             rmu,
         )
         assertEquals(expectedPresetVersionIds, presets.map { it.id })
-        assertEquals(10, db.intQuery("PRAGMA user_version"))
+        assertEquals(11, db.intQuery("PRAGMA user_version"))
         assertEquals(1, db.intQuery("SELECT count(*) FROM rules WHERE id = '$expectedRmuId'"))
         assertEquals(
             1,
@@ -654,7 +739,7 @@ internal class ChroniclePersistenceChecks(private val path: String, private val 
             muLeague,
         )
         assertEquals(expectedPresetVersionIds, presets.map { it.id })
-        assertEquals(10, db.intQuery("PRAGMA user_version"))
+        assertEquals(11, db.intQuery("PRAGMA user_version"))
         assertEquals(1, db.intQuery("SELECT count(*) FROM rules WHERE id = '$expectedMuLeagueId'"))
         assertEquals(
             1,
@@ -1894,14 +1979,17 @@ internal fun recreateLegacyDatabase(path: String, version: Int) {
         1 -> "075138fd5885e6f6174f77bedec34ed6"
         2 -> "f49f7e33f81286bcbe00952a476e757a"
         4 -> "0b962ae902faf2c5a1caae3a02baa76c"
-        5, 6, 7, 8, 9 -> "c2bd468cae896489c8f52b596e174000"
+        5, 6, 7, 8, 9, 10 -> "c2bd468cae896489c8f52b596e174000"
         else -> error("Unsupported legacy schema version: $version")
     }
     BundledSQLiteDriver().open(path).use { legacy ->
         legacy.execSQL("PRAGMA foreign_keys = OFF")
         legacy.execSQL("BEGIN")
-        legacy.execSQL("DELETE FROM rule_versions WHERE ruleId = '$expectedNpmId'")
-        legacy.execSQL("DELETE FROM rules WHERE id = '$expectedNpmId'")
+        legacy.execSQL("ALTER TABLE match_seats DROP COLUMN penaltyInTenths")
+        if (version < 10) {
+            legacy.execSQL("DELETE FROM rule_versions WHERE ruleId = '$expectedNpmId'")
+            legacy.execSQL("DELETE FROM rules WHERE id = '$expectedNpmId'")
+        }
         if (version < 9) {
             legacy.execSQL("DELETE FROM rule_versions WHERE ruleId = '$expectedRmuId'")
             legacy.execSQL("DELETE FROM rules WHERE id = '$expectedRmuId'")

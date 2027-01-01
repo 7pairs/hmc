@@ -38,6 +38,8 @@ internal data class ChronicleTaskDraft(
     val initialRuleId: String? = null,
     val appliedRuleId: String? = null,
     val depositText: String = "0",
+    val penaltyTexts: Map<String, String> = emptyMap(),
+    val penaltiesExpanded: Boolean = false,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -51,6 +53,7 @@ class ChronicleState internal constructor(
     private val csvOrderStorage: CsvOrderStorage? = null,
 ) {
     internal val fields = draft?.fields ?: Seat.entries.map { TextFieldState() }
+    internal val penalties = PenaltyDraft(draft?.penaltyTexts.orEmpty(), draft?.penaltiesExpanded == true)
     internal var screen by mutableStateOf(Screen.LOADING)
         private set
     internal var players by mutableStateOf(emptyList<Player>())
@@ -174,6 +177,8 @@ class ChronicleState internal constructor(
         initialRuleId = initialRuleId,
         appliedRuleId = appliedRule?.id ?: restoring?.appliedRuleId,
         depositText = depositText,
+        penaltyTexts = penalties.texts,
+        penaltiesExpanded = penalties.expanded,
     )
 
     internal val canEdit: Boolean
@@ -786,7 +791,15 @@ class ChronicleState internal constructor(
         val editor = correction ?: return
         if (dateEditor != null || !editor.canSave) return
         if (editor.dateChanged && !editor.checkDateForSave(now())) return
+        if (!editor.preparePenalties()) return
         val request = editor.request()
+        val original = request.original
+        if (request.seats == original.seats && request.ruleId == original.ruleId &&
+            request.playedAtMillis == original.playedAtMillis
+        ) {
+            editor.clearDepartingPenaltyInputs()
+            return
+        }
         editor.pending = request
         editor.state = CorrectionState.SAVING
         applyCorrectionResult(editor, request, repository.correct(request))
@@ -888,7 +901,9 @@ class ChronicleState internal constructor(
         }
         val editor = correction
         if (editor != null) {
-            if (editor.canEdit) {
+            if (editor.showPenaltyConfirmation) {
+                editor.dismissPenalties()
+            } else if (editor.canEdit) {
                 if (editor.hasChanges) editor.showDiscard = true else correction = null
             }
             return
@@ -1021,6 +1036,7 @@ class ChronicleState internal constructor(
 
     internal suspend fun save() {
         if (!canSave || dateEditor != null) return
+        if (!penalties.validate(confirmedSeats.map { it.playerId })) return
         val previous = pending
         val specified = specifiedPlayedAtMillis
         val current = if (previous == null || specified != null) now() else previous.savedAtMillis
@@ -1032,7 +1048,7 @@ class ChronicleState internal constructor(
             savedAtMillis = savedAt,
             leagueId = previous?.leagueId ?: checkNotNull(activeLeague).id,
             ruleId = checkNotNull(confirmedRuleId),
-            seats = confirmedSeats,
+            seats = confirmedSeats.map { it.copy(penaltyInTenths = parsePenalty(penalties.text(it.playerId))) },
             playedAtMillis = specified ?: savedAt,
         )
         pending = record
@@ -1062,6 +1078,7 @@ class ChronicleState internal constructor(
 
     private fun resetScore() {
         seats = List(Seat.entries.size) { null }
+        penalties.reset()
         editedPlayers = List(Seat.entries.size) { false }
         fields.forEach { field ->
             field.edit { replace(0, length, "") }

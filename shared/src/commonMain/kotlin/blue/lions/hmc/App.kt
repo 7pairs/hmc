@@ -139,6 +139,8 @@ private fun ScoreEntryScreen(state: ChronicleState, scope: CoroutineScope) {
                 if (rule.calculation.showsDepositSettlementHint) Text(DEPOSIT_SETTLEMENT_HINT)
             }
 
+            PenaltyFields(state.penalties, state.seats, state.players, state.canEdit, state.penalties::change)
+
             Button(enabled = state.canEdit, onClick = {
                 focusManager.clearFocus()
                 state.confirm()
@@ -223,6 +225,41 @@ internal fun DepositField(
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = Modifier.fillMaxWidth(),
     )
+}
+
+@Composable
+internal fun PenaltyFields(
+    draft: PenaltyDraft,
+    seats: List<String?>,
+    players: List<Player>,
+    enabled: Boolean,
+    onChange: (String, String) -> Unit,
+) {
+    val assigned = seats.filterNotNull().mapNotNull { id -> players.find { it.id == id } }
+    val hasInput = assigned.any { draft.text(it.id).isNotEmpty() }
+    TextButton(onClick = draft::toggle, enabled = enabled) {
+        Text(when {
+            draft.expanded -> "ペナルティ欄を閉じる"
+            hasInput -> "ペナルティを入力（入力あり）"
+            else -> "ペナルティを入力"
+        })
+    }
+    if (draft.expanded) {
+        for (player in assigned) {
+            val invalid = player.id in draft.invalidPlayers
+            OutlinedTextField(
+                value = draft.text(player.id),
+                onValueChange = { onChange(player.id, it) },
+                enabled = enabled,
+                label = { Text("${player.name} 減点（pt）") },
+                isError = invalid,
+                supportingText = if (invalid) ({ Text(PENALTY_INPUT_ERROR) }) else null,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

@@ -45,7 +45,12 @@ internal data class RuleInput(
 
 internal enum class RuleWriteResult { SAVED, EMPTY, DUPLICATE, STALE, FAILED }
 internal enum class Seat { EAST, SOUTH, WEST, NORTH }
-internal data class SeatScore(val seat: Seat, val playerId: String, val score: Int)
+internal data class SeatScore(
+    val seat: Seat,
+    val playerId: String,
+    val score: Int,
+    val penaltyInTenths: Int? = null,
+)
 internal data class MatchRecord(
     val id: String,
     val savedAtMillis: Long,
@@ -55,7 +60,12 @@ internal data class MatchRecord(
     val playedAtMillis: Long = savedAtMillis,
 )
 
-internal data class SavedMatchSeat(val seat: Seat, val player: Player, val score: Int)
+internal data class SavedMatchSeat(
+    val seat: Seat,
+    val player: Player,
+    val score: Int,
+    val penaltyInTenths: Int? = null,
+)
 internal data class SavedMatch(
     val id: String,
     val savedAtMillis: Long,
@@ -73,7 +83,7 @@ internal fun SavedMatch.toMatchRecord() = MatchRecord(
     savedAtMillis = savedAtMillis,
     leagueId = leagueId,
     ruleId = rule.id,
-    seats = seats.sortedBy { it.seat }.map { SeatScore(it.seat, it.player.id, it.score) },
+    seats = seats.sortedBy { it.seat }.map { SeatScore(it.seat, it.player.id, it.score, it.penaltyInTenths) },
     playedAtMillis = playedAtMillis,
 )
 

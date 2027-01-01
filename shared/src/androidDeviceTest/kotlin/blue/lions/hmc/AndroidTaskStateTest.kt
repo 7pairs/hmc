@@ -29,6 +29,24 @@ import kotlinx.datetime.TimeZone
 
 class AndroidTaskStateTest {
     @Test
+    fun restoresPenaltyTextByPlayerEvenWhenItIsIncomplete() = runBlocking {
+        val repository = TaskRepository()
+        val original = repository.newState()
+        original.fillAndConfirm()
+        original.penalties.toggle()
+        original.penalties.change("A", "20.0")
+        original.penalties.change("B", "10.")
+
+        val restored = repository.restore(original)
+        assertEquals(mapOf("A" to "20.0", "B" to "10."), restored.penalties.texts)
+        assertTrue(restored.penalties.expanded)
+        assertTrue(restored.canSave)
+        restored.save()
+        assertEquals(setOf("B"), restored.penalties.invalidPlayers)
+        assertTrue(repository.saves.isEmpty())
+    }
+
+    @Test
     fun restoresRuleOnlyEditsAndDepositInputAcrossParcelRoundTrips() = runBlocking {
         val repository = TaskRepository()
         val original = repository.newState()
@@ -287,6 +305,7 @@ class AndroidTaskStateTest {
                     interruptedRepository, { "restored-match" }, { 42L }, historyTimeZone = { TimeZone.UTC },
                 )
                 original.fillAndConfirm(ruleOverrideId)
+                if (!legacy) original.penalties.change(checkNotNull(original.seats.first()), "10.5")
                 if (legacyVersion != 1) original.specifyEpoch()
                 val operation = launch {
                     original.save()
@@ -295,6 +314,10 @@ class AndroidTaskStateTest {
                 val originalRequest = withTimeout(5_000) { entered.await() }
                 assertEquals(interrupted, original.saveState)
                 val snapshot = original.parcelledDraft { bundle ->
+                    if (legacy) {
+                        bundle.remove("penaltyTexts")
+                        bundle.remove("penaltiesExpanded")
+                    }
                     if (legacyVersion == 1) {
                         bundle.remove("initialRuleId")
                         bundle.remove("appliedRuleId")
@@ -333,6 +356,9 @@ class AndroidTaskStateTest {
                     else -> "0"
                 }
                 assertEquals(expectedDeposits, restored.depositText)
+                val firstPlayer = request.seats.first().playerId
+                assertEquals(if (legacy) "" else "10.5", restored.penalties.text(firstPlayer))
+                assertEquals(if (legacy) null else 105, request.seats.first().penaltyInTenths)
                 assertEquals(request.seats.map { it.score.toString() }, restored.fields.map { it.text.toString() })
                 assertEquals(SaveState.UNKNOWN, restored.saveState)
                 val expectedCount = if (committed) 1 else 0

@@ -77,7 +77,7 @@ internal fun buildReconciliationCsv(leagueName: String, day: HistoryDay, players
                     scoreSeatNames[result.saved.seat.ordinal],
                     result.result.score.toString(),
                     formatDecimalPoints(result.result.pointsInTenths),
-                    "",
+                    result.saved.penaltyInTenths?.let { formatDecimalPoints(-it.toLong()) }.orEmpty(),
                 )
             })
         }

@@ -110,7 +110,13 @@ internal data class DeletedMatchEntity(@PrimaryKey val id: String)
     ],
     indices = [Index("playerId"), Index(value = ["matchId", "playerId"], unique = true)],
 )
-internal data class SeatEntity(val matchId: String, val seat: String, val playerId: String, val score: Int)
+internal data class SeatEntity(
+    val matchId: String,
+    val seat: String,
+    val playerId: String,
+    val score: Int,
+    val penaltyInTenths: Int? = null,
+)
 
 internal data class MatchHistoryRow(
     val matchId: String,
@@ -122,6 +128,7 @@ internal data class MatchHistoryRow(
     val playerId: String,
     val playerName: String,
     val score: Int,
+    val penaltyInTenths: Int?,
 )
 
 @Dao
@@ -219,7 +226,8 @@ internal interface ChronicleDao {
         """
         SELECT matches.id AS matchId, matches.leagueId, matches.savedAtMillis, matches.playedAtMillis,
                versions.*, rules.name, rules.preset,
-               match_seats.seat, match_seats.playerId, players.name AS playerName, match_seats.score
+               match_seats.seat, match_seats.playerId, players.name AS playerName, match_seats.score,
+               match_seats.penaltyInTenths
         FROM matches
         JOIN rule_versions versions ON versions.id = matches.ruleId
         JOIN rules ON rules.id = versions.ruleId
@@ -266,7 +274,7 @@ internal interface ChronicleDao {
         PlayerEntity::class, RuleEntity::class, RuleVersionEntity::class, LeagueEntity::class,
         LeagueMemberEntity::class, MatchEntity::class, SeatEntity::class, DeletedMatchEntity::class,
     ],
-    version = 10,
+    version = 11,
 )
 @ConstructedBy(ChronicleDatabaseConstructor::class)
 internal abstract class ChronicleDatabase : RoomDatabase() {
@@ -475,12 +483,18 @@ private val addNpmPreset = object : Migration(9, 10) {
     }
 }
 
+private val addMatchPenalties = object : Migration(10, 11) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE match_seats ADD COLUMN penaltyInTenths INTEGER")
+    }
+}
+
 internal fun openChronicle(builder: RoomDatabase.Builder<ChronicleDatabase>): ChronicleDatabase =
     builder
         .setDriver(BundledSQLiteDriver())
         .addMigrations(
             addPlayedAt, addSaikouisenRule, addDeletedMatches, addRuleVersions,
-            addWrcPreset, addMLeagueV2, addMuLeaguePreset, addRmuPreset, addNpmPreset,
+            addWrcPreset, addMLeagueV2, addMuLeaguePreset, addRmuPreset, addNpmPreset, addMatchPenalties,
         )
         .addCallback(object : RoomDatabase.Callback() {
             override fun onCreate(connection: SQLiteConnection) {

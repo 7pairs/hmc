@@ -35,6 +35,10 @@ fun ChronicleState.saveAndroidTaskState(): Bundle {
         putString("initialRuleId", draft.initialRuleId)
         putString("appliedRuleId", draft.appliedRuleId)
         putString("depositText", draft.depositText)
+        putBundle("penaltyTexts", Bundle().apply {
+            draft.penaltyTexts.forEach { (playerId, text) -> putString(playerId, text) }
+        })
+        putBoolean("penaltiesExpanded", draft.penaltiesExpanded)
     }
 }
 
@@ -57,6 +61,10 @@ internal fun Bundle.toChronicleTaskDraft(): ChronicleTaskDraft {
         initialRuleId = getString("initialRuleId"),
         appliedRuleId = getString("appliedRuleId"),
         depositText = getString("depositText", "0") ?: "0",
+        penaltyTexts = getBundle("penaltyTexts")?.let { texts ->
+            texts.keySet().associateWith { texts.getString(it).orEmpty() }
+        }.orEmpty(),
+        penaltiesExpanded = getBoolean("penaltiesExpanded"),
     )
 }
 
@@ -112,6 +120,7 @@ private fun SeatScore.toBundle(): Bundle = Bundle().apply {
     putString("seat", seat.name)
     putString("playerId", playerId)
     putInt("score", score)
+    penaltyInTenths?.let { putInt("penaltyInTenths", it) }
 }
 
 private fun Bundle.seatScores(key: String): List<SeatScore> =
@@ -120,5 +129,6 @@ private fun Bundle.seatScores(key: String): List<SeatScore> =
             seat = Seat.valueOf(checkNotNull(it.getString("seat"))),
             playerId = checkNotNull(it.getString("playerId")),
             score = it.getInt("score"),
+            penaltyInTenths = if (it.containsKey("penaltyInTenths")) it.getInt("penaltyInTenths") else null,
         )
     }

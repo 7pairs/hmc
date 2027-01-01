@@ -174,7 +174,9 @@ internal class RoomChronicleRepository(
                 first.savedAtMillis,
                 first.rule.toMatchRule(),
                 rows.map { row ->
-                    SavedMatchSeat(Seat.valueOf(row.seat), Player(row.playerId, row.playerName), row.score)
+                    SavedMatchSeat(
+                        Seat.valueOf(row.seat), Player(row.playerId, row.playerName), row.score, row.penaltyInTenths,
+                    )
                 },
                 first.leagueId,
                 first.playedAtMillis,
@@ -290,6 +292,7 @@ internal class RoomChronicleRepository(
         return seats.size == Seat.entries.size &&
             seats.map { it.seat }.toSet() == Seat.entries.toSet() &&
             players.distinct().size == Seat.entries.size &&
+            seats.all { it.penaltyInTenths == null || it.penaltyInTenths > 0 } &&
             dao.members(leagueId, players).size == Seat.entries.size
     }
 
@@ -313,7 +316,9 @@ internal class RoomChronicleRepository(
 
     private fun MatchRecord.matchEntity() = MatchEntity(id, savedAtMillis, leagueId, ruleId, playedAtMillis)
 
-    private fun MatchRecord.seatEntities() = seats.map { SeatEntity(id, it.seat.name, it.playerId, it.score) }
+    private fun MatchRecord.seatEntities() = seats.map {
+        SeatEntity(id, it.seat.name, it.playerId, it.score, it.penaltyInTenths)
+    }
 
     private fun RuleVersionRow.toMatchRule() = with(version) {
         MatchRule(

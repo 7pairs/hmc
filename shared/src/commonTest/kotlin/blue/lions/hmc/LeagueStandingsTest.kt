@@ -12,6 +12,20 @@ class LeagueStandingsTest {
     private val rule = MatchRule(INITIAL_RULE_ID, tableSettledCalculation, PlacementPoints(50, 10, -10, -30), "Mリーグ")
 
     @Test
+    fun `subtracts a recorded penalty once and ranks by the reduced total`() {
+        val first = match("first", 1L, "ABCD", listOf(45000, 35000, 12000, 8000))
+        val second = match("second", 2L, "ABCD", listOf(10000, 30000, 55000, 5000))
+        val penalized = first.copy(seats = first.seats.map {
+            if (it.player.id == "A") it.copy(penaltyInTenths = 200) else it
+        })
+        val results = calculateLeagueStandings(LeagueStandingsSource(players.values.toList(), listOf(penalized, second)))
+
+        assertEquals(listOf("C", "B", "A", "E", "D"), results.rows.map { it.player.id })
+        assertEquals(listOf(470L, 250L, 150L, 0L, -1070L), results.rows.map { it.pointsInTenths })
+        assertEquals(listOf(2, 2, 2, 0, 2), results.rows.map { it.appearances })
+    }
+
+    @Test
     fun `totals results across days and preserves roster order for players at the same rank`() {
         val standings = calculateLeagueStandings(LeagueStandingsSource(
             players.values.toList(),
